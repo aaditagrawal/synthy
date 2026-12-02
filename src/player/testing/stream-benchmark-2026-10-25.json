@@ -1,0 +1,128 @@
+{
+  "date": "2026-10-25",
+  "method": "host FFmpeg first decoded PCM bytes; not expo-audio/native/device timing",
+  "serverVersion": "0.64.2 (10114574)",
+  "songId": "2azRbYBMkLMGqInTn7WMI7",
+  "size": 35464171,
+  "durationSec": 272,
+  "seekSec": 163,
+  "notes": [
+    "Three trials per mode; same original FLAC",
+    "Startup is first decoded PCM byte, excludes subprocess teardown",
+    "Direct startup includes fresh stream/download Range probes every trial",
+    "Seek uses a new host FFmpeg decoder with -ss before -i at 163 seconds",
+    "Full staging validates structure and known size before writing a temporary local file",
+    "Proxy pacing 16384 byte chunks at 1250000 bytes per second; no artificial RTT",
+    "Warm fixture/kernel caches; neither native expo-audio nor a device was measured"
+  ],
+  "trials": [
+    {
+      "rate": "unthrottled",
+      "trial": 1,
+      "verificationMs": 24.67675299999999,
+      "directPcmMs": 415.346895,
+      "directReadyMs": 440.023648,
+      "directSeekMs": 783.4206469999999,
+      "stagedReadyMs": 608.0488190000001,
+      "stageMs": 353.1140889999999,
+      "localPcmMs": 254.93473000000017,
+      "stagedSeekMs": 161.16324999999983,
+      "bytes": 35464171,
+      "seekSec": 163,
+      "rangeRequests": 31
+    },
+    {
+      "rate": "unthrottled",
+      "trial": 2,
+      "verificationMs": 12.295577000000321,
+      "directPcmMs": 146.98847100000012,
+      "directReadyMs": 159.28404800000044,
+      "directSeekMs": 781.913368,
+      "stagedReadyMs": 855.4415440000002,
+      "stageMs": 731.9815680000002,
+      "localPcmMs": 123.4599760000001,
+      "stagedSeekMs": 115.46909599999981,
+      "bytes": 35464171,
+      "seekSec": 163,
+      "rangeRequests": 29
+    },
+    {
+      "rate": "unthrottled",
+      "trial": 3,
+      "verificationMs": 14.373499000000265,
+      "directPcmMs": 170.80087899999944,
+      "directReadyMs": 185.1743779999997,
+      "directSeekMs": 722.4636690000007,
+      "stagedReadyMs": 493.36741699999857,
+      "stageMs": 384.48883299999943,
+      "localPcmMs": 108.87858399999914,
+      "stagedSeekMs": 126.66940499999964,
+      "bytes": 35464171,
+      "seekSec": 163,
+      "rangeRequests": 31
+    },
+    {
+      "rate": "10 Mbit/s",
+      "trial": 1,
+      "verificationMs": 15.003203000000212,
+      "directPcmMs": 349.9812099999999,
+      "directReadyMs": 364.98441300000013,
+      "directSeekMs": 3716.934528999999,
+      "stagedReadyMs": 28606.161954000007,
+      "stageMs": 28470.941647000003,
+      "localPcmMs": 135.22030700000323,
+      "stagedSeekMs": 142.2337600000028,
+      "bytes": 35464171,
+      "seekSec": 163,
+      "rangeRequests": 31
+    },
+    {
+      "rate": "10 Mbit/s",
+      "trial": 2,
+      "verificationMs": 14.549209999997402,
+      "directPcmMs": 370.14006099999824,
+      "directReadyMs": 384.68927099999564,
+      "directSeekMs": 3831.5650909999968,
+      "stagedReadyMs": 28907.810417999994,
+      "stageMs": 28433.78751899999,
+      "localPcmMs": 474.02289900000324,
+      "stagedSeekMs": 90.34127800000715,
+      "bytes": 35464171,
+      "seekSec": 163,
+      "rangeRequests": 30
+    },
+    {
+      "rate": "10 Mbit/s",
+      "trial": 3,
+      "verificationMs": 163.59810099999595,
+      "directPcmMs": 425.599629999997,
+      "directReadyMs": 589.1977309999929,
+      "directSeekMs": 7590.993279999995,
+      "stagedReadyMs": 28509.92706799999,
+      "stageMs": 28435.195567000002,
+      "localPcmMs": 74.73150099998747,
+      "stagedSeekMs": 82.49056999999448,
+      "bytes": 35464171,
+      "seekSec": 163,
+      "rangeRequests": 30
+    }
+  ],
+  "medians": [
+    {
+      "rate": "unthrottled",
+      "directReadyMs": 185.1743779999997,
+      "stagedReadyMs": 608.0488190000001,
+      "directSeekMs": 781.913368,
+      "stagedSeekMs": 126.66940499999964,
+      "verificationMs": 14.373499000000265
+    },
+    {
+      "rate": "10 Mbit/s",
+      "directReadyMs": 384.68927099999564,
+      "stagedReadyMs": 28606.161954000007,
+      "directSeekMs": 3831.5650909999968,
+      "stagedSeekMs": 90.34127800000715,
+      "verificationMs": 15.003203000000212
+    }
+  ]
+}

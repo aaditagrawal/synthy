@@ -1,0 +1,15 @@
+// Apply only to QA invocations via --init-script. Do not edit generated android/.
+// Ninja otherwise starts a compiler for every host CPU, independently of Gradle's
+// --max-workers. CMake job pools bound compiler/linker concurrency per module.
+gradle.beforeProject { project ->
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        project.pluginManager.withPlugin(pluginId) {
+            def androidExtension = project.extensions.getByName('android')
+            androidExtension.defaultConfig.externalNativeBuild.cmake.arguments.addAll([
+                '-DCMAKE_JOB_POOLS=beatly_qa=2',
+                '-DCMAKE_JOB_POOL_COMPILE=beatly_qa',
+                '-DCMAKE_JOB_POOL_LINK=beatly_qa'
+            ])
+        }
+    }
+}

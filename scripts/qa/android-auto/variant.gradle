@@ -1,0 +1,33 @@
+// Standalone fixture APK with the production JS entry and a separate data directory.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                android.buildTypes.create('autoQa') {
+                    initWith android.buildTypes.release
+                    applicationIdSuffix '.autoqa'
+                    versionNameSuffix '-autoqa'
+                    matchingFallbacks = ['release']
+                    signingConfig android.signingConfigs.debug
+                }
+            }
+        }
+        project.tasks.configureEach { task ->
+            if (task.name == 'createBundleAutoQaJsAndAssets') {
+                task.sources.exclude('artifacts/**')
+                task.extraPackagerArgs.addAll(['--max-workers', '2'])
+            }
+        }
+    }
+
+    // Ninja runs outside Gradle's worker pool. Bound its memory use on shared emulator hosts.
+    ['com.android.application', 'com.android.library'].each { id ->
+        project.pluginManager.withPlugin(id) {
+            project.android.defaultConfig.externalNativeBuild.cmake.arguments.addAll([
+                '-DCMAKE_JOB_POOLS=autoqa_compile=2',
+                '-DCMAKE_JOB_POOL_COMPILE=autoqa_compile',
+                '-DCMAKE_JOB_POOL_LINK=autoqa_compile',
+            ])
+        }
+    }
+}

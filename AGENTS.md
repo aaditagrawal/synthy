@@ -39,3 +39,10 @@ Docs: https://docs.expo.dev/eas/index.md
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+
+## Synthy project rules
+
+- Keep route files thin. Feature-specific screen modules live in `src/features/`; shared UI and design tokens live in `src/ui/`. The former design reference boards under `design/reference/` are local assets.
+- Develop against the disposable Navidrome fixture on `http://127.0.0.1:4545` (container `shear-time-navidrome-test`, creds in `/tmp/shear-nd-test.env`). Never send authenticated or write requests to the user's real Navidrome (`:4533`).
+- Android release builds use JDK 21 and Android build tools 37.0.0. In an isolated release checkout, run `NODE_ENV=production bunx expo prebuild -p android --clean --no-install`, then `scripts/heavy.sh scripts/build-android.sh`. Set `JAVA_HOME_21` if JDK 21 is outside the builder's default location. Signing comes from `~/.local/share/beatly/signing/keystore.properties` through `plugins/with-release-signing.cjs`. Never regenerate or replace that key; package `com.aaditagrawal.beatly` is published to Unobtainium slug `beatly`. Increase `android.versionCode` in `app.config.ts` for every release. The GitHub tag should match the app version and the release assets should include the verified universal APK and its `.sha256` file.
+- Memory: run whole-project `tsc`, full `bun test`, `expo export` and `expo lint` through `scripts/heavy.sh <command>` (machine-wide lock + memory cap). Several agents share this machine with emulators and Gradle; parallel heavy commands have caused out-of-memory kills.

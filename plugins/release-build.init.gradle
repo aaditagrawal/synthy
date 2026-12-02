@@ -1,0 +1,55 @@
+// Invocation-only settings. Generated android/ stays owned by Expo and QA.
+def releaseRoot = System.getenv('BEATLY_RELEASE_BUILD_DIR')
+if (!releaseRoot) throw new GradleException('BEATLY_RELEASE_BUILD_DIR is required')
+
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.layout.buildDirectory.set(new File(releaseRoot, 'app'))
+        project.tasks.configureEach { task ->
+            if (task.name.startsWith('createBundle') && task.hasProperty('sources')) {
+                // RN excludes **/build/** by default; relocated outputs need an exclusion too.
+                task.sources.exclude('artifacts/**')
+                def relativeOutput = project.rootDir.parentFile.toPath().relativize(new File(releaseRoot).toPath()).toString()
+                if (!relativeOutput.startsWith('..')) task.sources.exclude("${relativeOutput}/**")
+                task.extraPackagerArgs.addAll(['--max-workers', '2'])
+                task.doFirst {
+                    if (task.devEnabled.get() || !task.hermesEnabled.get()) {
+                        throw new GradleException('Release bundling requires --dev false and Hermes bytecode.')
+                    }
+                    println 'Rill release bundle: --dev false; Hermes enabled; max-workers 2'
+                }
+            }
+        }
+    }
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        project.pluginManager.withPlugin(pluginId) {
+            def android = project.extensions.getByName('android')
+            if (pluginId == 'com.android.application') {
+                project.extensions.getByName('androidComponents').finalizeDsl { dsl ->
+                    dsl.signingConfigs.getByName('release').enableV2Signing = true
+                    dsl.signingConfigs.getByName('release').enableV3Signing = true
+                }
+            }
+            def moduleName = project.path.replace(':', '_')
+            android.externalNativeBuild.cmake.buildStagingDirectory = new File(releaseRoot, "native/${moduleName}")
+            android.defaultConfig.externalNativeBuild.cmake.arguments.addAll([
+                '-DCMAKE_JOB_POOLS=beatly_release=2',
+                '-DCMAKE_JOB_POOL_COMPILE=beatly_release',
+                '-DCMAKE_JOB_POOL_LINK=beatly_release'
+            ])
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':app')
+    if (app == null) return
+    def android = app.extensions.getByName('android')
+    def signing = android.buildTypes.release.signingConfig
+    if (signing == null || signing.name != 'release' || signing.storeFile == null || !signing.storeFile.isFile()) {
+        throw new GradleException('Rill release signing is missing. Restore the original signing properties and key.')
+    }
+    if (!android.buildTypes.release.minifyEnabled || !android.buildTypes.release.shrinkResources) {
+        throw new GradleException('Rill release requires R8 and resource shrinking.')
+    }
+}
