@@ -31,6 +31,8 @@ export interface ResolvedSource {
   offsetSec: number;
   /** Every byte is in the native playback cache, so the stream plays without a connection. */
   cached?: boolean;
+  /** A nonzero seek into a rendition that may be passed through needs a complete file. */
+  stageForSeek?: boolean;
 }
 
 /** Ogg Opus is not decodable by AVPlayer; iOS gets MP3 for Opus presets. */
@@ -105,14 +107,21 @@ export function resolveSource(
   if (!account) return null;
   const quality = currentStreamQuality();
   const kind: PlaybackSourceKind = requestTranscodes(song, quality) ? 'transcoded' : 'original';
-  const transcodeOffset = !!account.extensions.transcodeOffset;
-  const seekMode = seekModeFor(kind, transcodeOffset);
+  // Navidrome ignores timeOffset on same-format passthrough. Without a suffix we
+  // cannot tell which bytes it will send, so seek in the full requested rendition.
+  const stageForSeek = kind === 'transcoded' && (opts.timeOffsetSec ?? 0) > 0 && !song.suffix.trim();
+  const seekMode = stageForSeek ? 'native' : seekModeFor(kind, !!account.extensions.transcodeOffset);
   const offsetSec = kind === 'transcoded' && seekMode === 'offset' ? Math.max(0, Math.floor(opts.timeOffsetSec ?? 0)) : 0;
   const uri =
     kind === 'original'
       ? streamUrl(account, song.id, { kind: 'original' })
       : streamUrl(account, song.id, quality, offsetSec > 0 ? { timeOffsetSec: offsetSec } : undefined);
-  return { uri, kind, quality, variant: variantKey(kind, quality), seekMode, offsetSec };
+  const src: ResolvedSource = { uri, kind, quality, variant: variantKey(kind, quality), seekMode, offsetSec };
+  if (stageForSeek) {
+    if (isPlaybackCached(uri)) src.cached = true;
+    else src.stageForSeek = true;
+  }
+  return src;
 }
 
 export function sourceCacheKey(songId: string, src: ResolvedSource, accountId: string): string {
@@ -124,13 +133,14 @@ const explained = new Set<string>();
 export async function prepareSource(songId: string, src: ResolvedSource, account: Account, forcePrivate = false): Promise<ResolvedSource | null> {
   if (src.kind === 'downloaded' || src.cached) return src;
   if (isOfflineNow()) return null;
-  const verified = forcePrivate ? false : await verifyStreamEndpoint(account, songId);
+  const stage = forcePrivate || src.stageForSeek;
+  const verified = stage ? false : await verifyStreamEndpoint(account, songId);
   if (verified) return src;
   // The server was unreachable. Staging the whole file over the same connection cannot help;
   // the controller waits for the connection and tries again.
   if (verified === null || isOfflineNow() || getAccount() !== account) return null;
   const noticeKey = `${account.id}\0${account.baseUrl}`;
-  if (!forcePrivate && !explained.has(noticeKey)) {
+  if (!stage && !explained.has(noticeKey)) {
     explained.add(noticeKey);
     usePlayerStore.setState({ mediaNotice: 'This server could not verify direct media access. Songs will download privately before playback.' });
   }
@@ -144,7 +154,7 @@ export function preparedSource(songId: string, src: ResolvedSource, accountId: s
   if (src.kind === 'downloaded' || src.cached) return src;
   if (isOfflineNow()) return null;
   const account = getAccount();
-  if (account?.id === accountId && streamIsVerified(account)) return src;
+  if (!src.stageForSeek && account?.id === accountId && streamIsVerified(account)) return src;
   const uri = peekMedia(sourceCacheKey(songId, src, accountId));
   return uri ? { ...src, uri, seekMode: 'native', offsetSec: 0 } : null;
 }

@@ -5,14 +5,15 @@
  */
 import { router, usePathname, useSegments } from 'expo-router';
 import { memo, useCallback, useEffect, useState } from 'react';
-import { QualitySheet } from '@/features/player/QualitySheet';
-import { useDevices } from '@/player/outputs';
-import { outputLabel } from '@/player/devices';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, useWindowDimensions } from 'react-native';
 import { Easing, useSharedValue, withTiming } from 'react-native-reanimated';
 
-import { player, usePlayerStore, useProgressStore } from '@/player';
+import { QualitySheet } from '@/features/player/QualitySheet';
+import { outputStatus, remoteControl } from '@/features/player/deviceUi';
+import { useLocalTrackGuard, useRemoteClock, useRemoteTrack } from '@/features/player/useRemoteTrack';
 import { requestSearchFocus } from '@/features/search/focus';
+import { player, usePlayerStore, useProgressStore } from '@/player';
+import { sharedPlayback, useDevices } from '@/player/outputs';
 import { useSession } from '@/state/session';
 import { useUi, type TabKey } from '@/state/ui';
 import { ChromeStack } from '@/ui/components/ChromeStack';
@@ -25,7 +26,6 @@ import { fractionOf } from '@/ui/seekModel';
 
 import { useCoverSource } from './Cover';
 import { activeTab, chromeVisibility, TAB_HREF, tabForPath } from './routes';
-
 
 function goToTab(tab: TabKey): void {
   useUi.getState().setLastTab(tab);
@@ -40,7 +40,13 @@ function openPlayer(): void {
 
 /** The progress bar consumes a shared value so playback ticks skip React and the artwork hooks. */
 const NowPlayingMini = memo(function NowPlayingMini() {
-  const remote = useDevices(s => s.remote ? s.live : null);
+  const remote = useRemoteTrack();
+  const stillLocal = useLocalTrackGuard();
+  const version = useDevices(s => s.outputVersion);
+  const group = useDevices(s => s.live && s.live.outputs.length > 1 ? s.live : null);
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / Math.max(1, fontScale) < 395;
+  const narrow = width / Math.max(1, fontScale) < 350;
   const [open, setOpen] = useState(false);
   const devices = () => setOpen(true);
   const song = usePlayerStore((s) => s.current);
@@ -51,50 +57,71 @@ const NowPlayingMini = memo(function NowPlayingMini() {
   const durationSec = usePlayerStore((s) => s.durationSec || (s.current?.duration ?? 0));
   const hasNext = usePlayerStore((s) => s.index < s.queue.length - 1 || s.autoplayItems.length > 0 || s.repeat === 'all');
   const progress = useSharedValue(0);
+  const controlling = !!remote;
+  useRemoteClock(remote?.state ?? null, ms => {
+    if (remote) progress.set(withTiming(fractionOf(ms, remote.state.duration), { duration: remote.state.playing ? 250 : 0, easing: Easing.linear }));
+  });
   useEffect(() => {
+    if (controlling) return;
     progress.set(fractionOf(useProgressStore.getState().positionSec, durationSec));
     return useProgressStore.subscribe((current, previous) => {
       if (current.positionSec === previous.positionSec) return;
       progress.set(withTiming(fractionOf(current.positionSec, durationSec), { duration: 260, easing: Easing.linear }));
     });
-  }, [progress, durationSec, song?.id]);
-  const cover = useCoverSource(song?.coverArt, MINI_PLAYER_ART_SIZE);
+  }, [progress, durationSec, song?.id, controlling]);
+  const cover = useCoverSource(remote ? remote.row?.coverArt : song?.coverArt, MINI_PLAYER_ART_SIZE);
   const sheet = <QualitySheet visible={open} onClose={() => setOpen(false)} modal />;
   if (remote) return (
     <>
       <MiniPlayer
-        title={remote.title || 'Loading track…'} status={outputLabel(remote)}
-        artwork={<GradientView name="avatar" style={styles.stationArt}><Icon name="speaker" size={22} color={colors.text} /></GradientView>}
-        progress={remote.duration ? remote.position / remote.duration : 0}
-        playing={remote.playing} onPress={devices} onDevices={devices} onPlayPause={player.toggle}
-        onNext={player.next} testID="mini-player-remote" />
+        key={version}
+        title={remote.title}
+        artist={remote.artist}
+        status={outputStatus(remote.state, compact)}
+        coverUri={cover.uri}
+        coverCacheKey={cover.cacheKey}
+        coverLocalUri={cover.localUri}
+        recyclingKey={remote.id}
+        explicit={remote.row?.explicit}
+        progress={progress}
+        playing={remote.state.playing}
+        onPress={openPlayer}
+        onDevices={devices}
+        onPlayPause={() => void remoteControl(sharedPlayback(), remote.state, 'toggle')}
+        onNext={() => void remoteControl(sharedPlayback(), remote.state, 'next')}
+        nextDisabled={!remote.hasNext}
+        hideNext={narrow}
+        testID="mini-player-remote"
+      />
       {sheet}
     </>
   );
   if (!song) return null;
   return (
     <>
-    <MiniPlayer
-      onDevices={devices}
-      title={song.title}
-      artist={song.displayArtist || song.artist || undefined}
-      coverUri={cover.uri}
-      coverCacheKey={cover.cacheKey}
-      coverLocalUri={cover.localUri}
-      recyclingKey={song.id}
-      explicit={song.explicit}
-      playing={playIntent}
-      audible={audible}
-      buffering={buffering}
-      status={error ?? undefined}
-      progress={progress}
-      onPress={openPlayer}
-      onPlayPause={player.toggle}
-      onNext={player.next}
-      nextDisabled={!hasNext}
-      testID="mini-player"
-    />
-    {sheet}
+      <MiniPlayer
+        key={version}
+        onDevices={devices}
+        title={song.title}
+        artist={song.displayArtist || song.artist || undefined}
+        coverUri={cover.uri}
+        coverCacheKey={cover.cacheKey}
+        coverLocalUri={cover.localUri}
+        recyclingKey={song.id}
+        explicit={song.explicit}
+        playing={playIntent}
+        audible={audible}
+        buffering={buffering}
+        status={error ?? (group ? outputStatus(group, compact) : undefined)}
+        progress={progress}
+        onPress={openPlayer}
+        onPlayPause={() => { if (stillLocal()) player.toggle(); }}
+        onNext={() => { if (stillLocal()) player.next(); }}
+        nextDisabled={!hasNext}
+        hideNext={!!group && narrow}
+        testID="mini-player"
+      />
+      {sheet}
     </>
   );
 });
@@ -114,6 +141,7 @@ const StationArt = memo(function StationArt() {
  */
 const LiveNowPlaying = memo(function LiveNowPlaying() {
   const station = usePlayerStore((s) => s.liveStream?.name ?? null);
+  const stillLocal = useLocalTrackGuard();
   const playIntent = usePlayerStore((s) => s.playIntent);
   const audible = usePlayerStore((s) => s.isPlaying);
   const buffering = usePlayerStore((s) => s.buffering);
@@ -130,9 +158,9 @@ const LiveNowPlaying = memo(function LiveNowPlaying() {
       status={error ?? undefined}
       progress={null}
       onPress={openPlayer}
-      onPlayPause={player.toggle}
+      onPlayPause={() => { if (stillLocal()) player.toggle(); }}
       playPauseLabel={playIntent ? 'Pause radio' : 'Play radio'}
-      onNext={player.stopStream}
+      onNext={() => { if (stillLocal()) player.stopStream(); }}
       trailingIcon="close"
       trailingLabel="Stop radio"
       accessibilityLabel={['Internet radio', station, playIntent ? null : 'Paused', error].filter(Boolean).join(', ')}

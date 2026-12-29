@@ -1,6 +1,7 @@
 // Cross-feature action sheets (ARCHITECTURE.md "Cross-feature hosts"). Rows anywhere call these;
 // the single <ActionSheetHost/> mounted by the root layout renders the sheet.
 
+import { usePlayerStore } from '@/player/store';
 import type { PlayContext } from '@/player/types';
 
 import { useActionSheet, type HideableAction } from './store';
@@ -14,7 +15,9 @@ export function openSongActions(
   songId: string,
   ctx?: { playlistId?: string; playlistIndex?: number; queueIndex?: number; context?: PlayContext; hide?: HideableAction[] },
 ): void {
-  useActionSheet.getState().open({ kind: 'song', id: songId, ...ctx });
+  const row = ctx?.queueIndex != null ? usePlayerStore.getState().queue[ctx.queueIndex] : undefined;
+  if (ctx?.queueIndex != null && row?.songId !== songId) return;
+  useActionSheet.getState().open({ kind: 'song', id: songId, ...ctx, queueOccurrenceId: row?.occurrenceId });
 }
 
 export function openAlbumActions(albumId: string): void {

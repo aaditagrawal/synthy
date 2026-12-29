@@ -2,6 +2,7 @@
 // (queue.ts, lyricsParse.ts, …) so tests and other pure modules can import them without React Native.
 
 import { controller, type StationInput } from './controller';
+import type { Live } from './devices';
 import type { RadioSeed } from '../mixes/radio';
 import type { PlayContext, RemoteQueueOffer } from './types';
 
@@ -17,11 +18,12 @@ export const player = {
   playMix: (result: { songIds: string[] }, ctx: PlayContext): Promise<void> => controller.playMix(result, ctx),
   /** Uniform Fisher–Yates shuffle starting at the permutation head. */
   shuffleSongs: (songIds: string[], ctx: PlayContext): Promise<void> => controller.shuffleSongs(songIds, ctx),
-  /** Successive Play next calls keep the chosen order. */
-  playNext: (songIds: string[]): void => controller.playNext(songIds),
-  addToQueue: (songIds: string[]): void => controller.addToQueue(songIds),
+  /** Successive Play next calls keep the chosen order. Both edits return the number actually added. */
+  playNext: (songIds: string[]): number => controller.playNext(songIds),
+  addToQueue: (songIds: string[]): number => controller.addToQueue(songIds),
   play: (): void => controller.play(),
   pause: (): void => controller.pause(),
+  pauseIndependent: (seen: Live): void => controller.pauseIndependent(seen),
   stop: (): void => controller.stop(),
   resumeQueueSession: (id: string): Promise<void> => controller.resumeQueueSession(id),
   toggle: (): void => controller.toggle(),
@@ -33,7 +35,7 @@ export const player = {
   setShuffle: (on: boolean): void => controller.setShuffle(on),
   cycleRepeat: (): void => controller.cycleRepeat(),
   setRate: (r: number): void => controller.setRate(r),
-  removeAt: (index: number): void => controller.removeAt(index),
+  removeAt: (index: number): boolean => controller.removeAt(index),
   move: (from: number, to: number): void => controller.move(from, to),
   clearUpcoming: (): void => controller.clearUpcoming(),
   /** Stops playback and empties the queue. */

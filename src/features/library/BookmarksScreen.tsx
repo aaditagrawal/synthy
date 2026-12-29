@@ -12,7 +12,8 @@ import type { Bookmark } from '@/api/types';
 import { downloads, useIsOffline } from '@/downloads';
 import { confirmAction } from '@/features/actions/confirm';
 import { formatDuration } from '@/lib/format';
-import { player } from '@/player';
+import { player, usePlayerStore } from '@/player';
+import { useDevices } from '@/player/outputs';
 import { useSession } from '@/state/session';
 import { showToast } from '@/state/ui';
 import { SongRow, spacing } from '@/ui';
@@ -112,8 +113,17 @@ export default function BookmarksScreen() {
     }
     // settle() instead of try/catch keeps this component compiled (PERF-05).
     const r = await settle(async () => {
-      await player.playSongs([item.songId], 0, { kind: 'queue', title: 'Bookmarks' });
-      if (!fromStart && item.positionSec > 0) await player.seekTo(item.positionSec);
+      const version = useDevices.getState().outputVersion;
+      const starting = player.playSongs([item.songId], 0, { kind: 'queue', title: 'Bookmarks' });
+      const selected = usePlayerStore.getState().queue[0];
+      await starting;
+      // Source preparation can finish after a player switch or a different selection.
+      const { outputVersion, remote, live } = useDevices.getState();
+      if (fromStart || !(item.positionSec > 0) || outputVersion !== version) return;
+      const { queue, index } = usePlayerStore.getState();
+      const current = remote ? live?.index === 0 && live.queue === item.songId :
+        index === 0 && queue[0] === selected && selected?.songId === item.songId;
+      if (current) await player.seekTo(item.positionSec);
     });
     if (!r.ok) showToast({ message: r.error instanceof Error && r.error.message ? r.error.message : 'Could not start playback.', kind: 'error' });
   };

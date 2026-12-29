@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 
 import { player, sleepRemainingSec, usePlayerStore } from '@/player';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import type { SleepTimerState } from '@/player/types';
 import { haptics } from '@/ui/haptics';
 import { Icon } from '@/ui/icons';
@@ -56,10 +57,12 @@ export function useSleepLabel(timer: SleepTimerState): string | null {
 
 export function QueueSleepSheet({ visible, onClose }: { visible: boolean; onClose(): void }) {
   const themedStyles = useThemedStyles(styles);
+  const version = useDevices(s => s.outputVersion);
   const timer = usePlayerStore((s) => s.sleepTimer);
   const label = useSleepLabel(timer);
   const active = timer.endOfTrack || timer.endsAt != null;
   const set = (v: number | 'endOfTrack' | null) => {
+    if (!canEditQueue(version)) return;
     haptics.selection();
     player.setSleepTimer(v);
     notify(v == null ? 'Sleep timer off' : v === 'endOfTrack' ? 'Playback stops after this song' : `Playback stops in ${sleepPresetLabel(v)}`);
@@ -102,8 +105,11 @@ export function QueueSleepSheet({ visible, onClose }: { visible: boolean; onClos
  */
 export function QueueClearSheet({ visible, onClose, upcomingCount }: { visible: boolean; onClose(): void; upcomingCount: number }) {
   const themedStyles = useThemedStyles(styles);
+  const version = useDevices(s => s.outputVersion);
   const hasQueue = usePlayerStore((s) => s.queue.length > 0);
   const run = async (kind: 'upcoming' | 'all' | 'stop') => {
+    if (!canEditQueue(version)) return;
+    const queue = usePlayerStore.getState().queue;
     haptics.selection();
     onClose();
     if (kind === 'stop') {
@@ -127,6 +133,10 @@ export function QueueClearSheet({ visible, onClose, upcomingCount }: { visible: 
           },
     );
     if (!ok) return;
+    if (!canEditQueue(version) || queue !== usePlayerStore.getState().queue) {
+      notify('The queue changed. Nothing was cleared.');
+      return;
+    }
     if (kind === 'upcoming') {
       player.clearUpcoming();
       notify('Upcoming songs cleared');
@@ -180,6 +190,7 @@ export function QueueClearSheet({ visible, onClose, upcomingCount }: { visible: 
 
 export function QueueSpeedSheet({ visible, onClose }: { visible: boolean; onClose(): void }) {
   const themedStyles = useThemedStyles(styles);
+  const version = useDevices(s => s.outputVersion);
   const rate = usePlayerStore((s) => s.rate);
   return (
     <OverlaySheet visible={visible} onClose={onClose} sheetStyle={themedStyles.sheet} accessibilityLabel="Playback speed">
@@ -195,6 +206,7 @@ export function QueueSpeedSheet({ visible, onClose }: { visible: boolean; onClos
               <Pressable
                 key={r}
                 onPress={() => {
+                  if (!canEditQueue(version)) return;
                   haptics.selection();
                   player.setRate(r);
                 }}
@@ -255,12 +267,13 @@ function SaveQueueForm({
   const themedStyles = useThemedStyles(styles);
   const [name, setName] = useState(defaultName);
   const [error, setError] = useState<string | null>(null);
+  const version = useDevices(s => s.outputVersion);
 
   const tooMany = songIds.length > PLAYLIST_WRITE_CAP;
   const blocked = saving || tooMany || !name.trim() || songIds.length === 0;
 
   const save = async () => {
-    if (blocked) return;
+    if (blocked || !canEditQueue(version)) return;
     setSaving(true);
     setError(null);
     const res = await createPlaylistFrom(name, songIds);

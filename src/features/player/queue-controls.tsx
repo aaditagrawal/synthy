@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { player, usePlayerStore } from '@/player';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import { useSettings } from '@/state/settings';
 import { haptics } from '@/ui/haptics';
 import { Icon, type IconName } from '@/ui/icons';
@@ -14,9 +15,11 @@ import { formatRate, repeatLabel } from './queueOps';
 
 function ControlChip({ icon, label, active, onPress, a11y }: { icon: IconName; label: string; active?: boolean; onPress(): void; a11y?: string }) {
   const themedStyles = useThemedStyles(styles);
+  const version = useDevices(s => s.outputVersion);
   return (
     <Pressable
       onPress={() => {
+        if (!canEditQueue(version)) return;
         haptics.selection();
         onPress();
       }}

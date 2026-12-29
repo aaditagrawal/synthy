@@ -15,8 +15,8 @@ import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { friendlyMessage, isAbortError, isTransient, redact } from '../api/errors';
 import { CLIENT_NAME } from '../api/urls';
 import { platformFetch } from '../api/platformFetch';
-import { Devices, queueFields, type LocalQueue } from './devices';
-import { bindDevices, canReportPlayback, sharedPlayback, useDevices } from './outputs';
+import { canSkipNext, Devices, queueFields, type Live, type LocalQueue } from './devices';
+import { bindDevices, canEditQueue, canReportPlayback, presentDevices, sendTransport, sharedPlayback, sharedSeekPosition } from './outputs';
 import { OfflineError } from '../api/networkPolicy';
 import { guardedFetch } from '../api/transport';
 import type { Account, Song } from '../api/types';
@@ -32,9 +32,10 @@ import type { MixTrack } from '../mixes/types';
 import { getAccount, getClientOrNull, useSession } from '../state/session';
 import { useSettings } from '../state/settings';
 import { kv } from '../state/storage';
+import { showToast } from '../state/ui';
 import { loadListenEvents } from './history';
 import { similarArtistsFor } from './radioArtists';
-import { parsePlayback, parseServerTime, playbackStorageKey, remoteIsNewer, serializePlayback, type PersistedPlaySession } from './persist';
+import { parsePlayback, parseServerTime, playbackStorageKey, remoteIsNewer, serializePlayback, type PersistedPlaySession, type RestoredPlayback } from './persist';
 import { qualityInfo, replayGainVolume } from './quality';
 import * as Q from './queue';
 import { SongRowCache, songRowFromApi } from './rows';
@@ -154,6 +155,8 @@ class PlaybackController {
   private offsetSeekTimer: ReturnType<typeof setTimeout> | null = null;
   private commandAt = 0;
   private audible = false;
+  /** A ready decoder can still be waiting for its first Play. Remember actual playback across buffering. */
+  private heardSlot = '';
   private buffering = false;
   private nativeDurationSec = 0;
   private notAudibleSince = 0;
@@ -188,8 +191,11 @@ class PlaybackController {
 
   private deviceIdentity = '';
   private deviceGain = 1;
+  private deviceMuted = false;
   private deviceItems: QueueItem[] | null = null;
   private deviceIds = '';
+  private pauseVersion = 0;
+  private beforeMove: (RestoredPlayback & { move: string; ended: boolean; finishListen(): void }) | null = null;
 
   setDevices(enabled: boolean) {
     const account = getAccount();
@@ -216,26 +222,99 @@ class PlaybackController {
       snapshot: () => this.deviceSnapshot(),
       volume: () => Math.round(this.deviceGain * 100),
       setVolume: level => { this.deviceGain = level / 100; this.applyVolume(); },
+      coarseSeek: () => this.mirror[this.nativeCur]?.seekMode === 'offset',
+      muteForSync: muted => {
+        if (sharedPlayback() !== client) return;
+        this.deviceMuted = muted;
+        this.applyVolume();
+      },
       available: () => !this.live && !this.intent && !isOfflineNow(),
       load: async (q, current) => {
         const songIds = q.queue.split(',');
         const id = songIds[q.index];
         if (!id || !current()) throw Error('No selection');
-        await this.rows.ensure([id], { network: true });
-        if (!current() || sharedPlayback() !== client || getAccount()?.id !== account.id) return;
-        if (!this.rows.get(id)) throw Error('Track unavailable');
-        this.model = Q.setRepeat(this.model, q.repeat === 'all' || q.repeat === 'one' ? q.repeat : 'off');
-        this.rate = clamp(q.rate, MIN_RATE, MAX_RATE);
-        this.acceptRemoteQueue({ songIds, index: q.index, positionSec: q.position / 1000, changedAt: '', changedBy: 'Devices' }, true);
+        const paused = this.pauseVersion;
+        const active = () => current() && sharedPlayback() === client && getAccount()?.id === account.id;
+        await this.ensurePlaybackRow(id, q.position / 1000);
+        if (!active()) return;
+        if (paused !== this.pauseVersion || this.live || !this.isOutput(client)) throw Error('Receiver stopped');
+        const row = this.rows.get(id);
+        if (!row) throw Error('Track unavailable');
+        const position = sharedSeekPosition(q.position / 1000, client.live?.duration ?? q.duration) ?? q.position;
+        // A destination may need to verify or stage the whole file. Keep the paused
+        // local queue intact until that work completes and the move is still valid.
+        const room = client.live;
+        if (room?.move && room.target === room.me && !room.outputs.includes(room.me)) {
+          const src = resolveSource(row, { account, timeOffsetSec: position / 1000 });
+          if (!src) throw Error('Track unavailable');
+          const ready = preparedSource(id, src, account.id) ?? await prepareSource(id, src, account);
+          if (!active()) return;
+          if (!ready || this.live || this.intent || paused !== this.pauseVersion) throw Error('Receiver stopped');
+          // The decoder may be ready ahead of the server. Keep the immutable
+          // phone queue and its resume record until membership is confirmed.
+          this.persistNow();
+          this.beforeMove = {
+            ...this.playbackState(), move: room.move, ended: this.ended,
+            finishListen: this.scrobbler.holdForMove(),
+          };
+        }
+        this.loadQueue({ songIds, index: q.index, positionSec: position / 1000, changedAt: '', changedBy: 'Devices' }, q);
+        const selected = Q.current(this.model);
         await this.requestRebuild();
-        if (current() && (!this.loaded || Q.current(this.model)?.songId !== id)) throw Error('Could not load the shared track');
+        if (active() && (paused !== this.pauseVersion || !this.loaded || Q.current(this.model) !== selected)) {
+          throw Error('Could not load the shared track');
+        }
       },
-      run: playing => { if (playing) this.playHere(); else this.pauseHere(); },
-      seek: ms => this.seekHere(ms / 1000),
+      run: playing => {
+        if (sharedPlayback() !== client) return;
+        if (!playing) this.pauseHere();
+        else if (this.isOutput(client)) this.playHere();
+      },
+      seek: ms => {
+        if (sharedPlayback() === client && this.isOutput(client)) return this.seekHere(ms / 1000, true);
+      },
       rate: rate => { if (this.pl) this.pl.playbackRate = rate; },
-      present: view => { if (sharedPlayback() === client) useDevices.setState(view); },
+      present: view => {
+        if (sharedPlayback() !== client) return;
+        this.finishMove(view.live);
+        if (presentDevices(view)) this.gen++;
+      },
     }, platformFetch);
-    bindDevices(client);
+    bindDevices(client, {
+      // A remote Pause also supersedes a pending album, mix or radio lookup.
+      onCommand: () => { this.gen++; },
+      onFailure: message => showToast({ message, kind: 'error', durationMs: 5000 }),
+    });
+  }
+
+  private isOutput(client: Devices): boolean {
+    const s = client.live;
+    return !!s && (s.outputs.includes(s.me) || (!!s.move && s.target === s.me));
+  }
+
+  private finishMove(room: Live | null) {
+    const saved = this.beforeMove;
+    if (!saved || (room && room.move === saved.move && room.target === room.me)) return;
+    this.beforeMove = null;
+    if (getAccount()?.id !== this.accountId) return;
+    if (room?.outputs.includes(room.me)) {
+      saved.finishListen();
+      this.snapshotQueue(saved);
+    } else {
+      this.gen++;
+      this.intent = false;
+      this.unloadNative();
+      this.scrobbler.reset();
+      this.model = saved.model;
+      this.context = saved.context;
+      this.rate = saved.rate;
+      this.ended = saved.ended;
+      this.positionSec = saved.positionSec;
+      this.changedAt = saved.changedAt;
+      this.beginCurrent(saved.session);
+      useProgressStore.setState({ positionSec: this.positionSec, bufferedSec: 0 });
+    }
+    this.persistNow();
   }
 
   private deviceSnapshot(): LocalQueue | null {
@@ -248,24 +327,31 @@ class PlaybackController {
     }
     const pl = this.pl;
     const slot = this.mirror[this.nativeCur];
-    const ready = !!pl && this.loaded && pl.isLoaded && !pl.isBuffering && !this.nativeBroken &&
+    const prepared = !!pl && this.loaded && pl.isLoaded && !pl.isBuffering && !this.nativeBroken &&
       !this.rebuildPending && this.pendingSeekSec === null && slot?.occurrenceId === cur.occurrenceId;
+    const playing = prepared ? pl.playing : this.audible;
+    // A delayed focus grant can leave a new decoder ready but silent for
+    // one poll. Do not classify that as an unplug before the first sound.
+    const starting = this.intent && !playing && this.heardSlot !== slot?.key &&
+      Date.now() - this.commandAt <= EXTERNAL_PAUSE_GRACE_MS;
+    const ready = prepared && !starting;
     const seconds = ready ? pl.currentTime + (slot?.offsetSec ?? 0) : this.positionSec;
     return {
       queue: this.deviceIds, index: this.model.index, title: row?.title ?? '', artist: row?.displayArtist || row?.artist || '',
-      playing: ready ? pl.playing : this.audible, position: Math.round(seconds * 1000),
+      playing, position: Math.round(seconds * 1000),
       duration: Math.round(this.durationSec() * 1000), rate: this.rate, repeat: this.model.repeat, ready,
       counted: this.scrobbler.snapshot()?.queued ?? false,
     };
   }
 
-  private remoteCommand(op: string, fields: Record<string, number> = {}) {
+  private remoteCommand(op: 'play' | 'pause' | 'next' | 'previous') {
     const client = sharedPlayback();
-    if (this.live || !client?.controller) return false;
-    void client.command(op, fields);
+    if (this.live || !client?.managed || (!client.controller && (op === 'next' || op === 'previous'))) return false;
+    const room = client.live;
+    if (!room || (op === 'next' && !canSkipNext(room))) return true;
+    void sendTransport(client, op);
     return true;
   }
-
 
   constructor() {
     this.scrobbler.onChange = () => this.persistSoon();
@@ -546,8 +632,10 @@ class PlaybackController {
 
   /** Reserve before an asynchronous screen selection, then check before entering playSongs/playMix. */
   reserveIntent(): number {
-    this.radioFill = null;
-    this.cancelPreloading();
+    if (canEditQueue()) {
+      this.radioFill = null;
+      this.cancelPreloading();
+    }
     return ++this.gen;
   }
   get intentToken(): number { return this.gen; }
@@ -634,14 +722,16 @@ class PlaybackController {
     const ids = songIds.filter((id) => typeof id === 'string' && id.length > 0);
     if (ids.length === 0) return;
     const remote = sharedPlayback();
-    if (remote?.controller) {
-      const planned = Q.createQueue(ids, { startIndex, shuffle: opts?.shuffle ?? false, repeat: this.model.repeat }, this.newId);
+    if (remote?.controller && remote.live) {
+      const { repeat, rate } = remote.live;
+      const planned = Q.createQueue(ids, { startIndex, shuffle: opts?.shuffle ?? false,
+        repeat: repeat === 'all' || repeat === 'one' ? repeat : 'off' }, this.newId);
       const selection = planned.items[planned.index];
       const row = selection && this.rows.get(selection.songId);
-      await remote.command('replace', queueFields({
+      await sendTransport(remote, 'replace', queueFields({
         queue: planned.items.map(s => s.songId).join(','), index: planned.index, position: 0,
         title: row?.title ?? '', artist: row?.displayArtist || row?.artist || '', duration: (row?.duration ?? 0) * 1000,
-        playing: !opts?.startPaused, rate: 1, repeat: planned.repeat,
+        playing: !opts?.startPaused, rate, repeat: planned.repeat,
       }));
       return;
     }
@@ -682,17 +772,18 @@ class PlaybackController {
     return this.playSongs(songIds, undefined, ctx, { shuffle: true });
   }
 
-  playNext(songIds: string[]): void {
-    this.addItems(songIds, 'next');
+  playNext(songIds: string[]): number {
+    return this.addItems(songIds, 'next');
   }
 
-  addToQueue(songIds: string[]): void {
-    this.addItems(songIds, 'end');
+  addToQueue(songIds: string[]): number {
+    return this.addItems(songIds, 'end');
   }
 
-  private addItems(songIds: string[], where: 'next' | 'end'): void {
+  private addItems(songIds: string[], where: 'next' | 'end'): number {
+    if (!canEditQueue()) return 0;
     const ids = songIds.filter((id) => typeof id === 'string' && id.length > 0);
-    if (ids.length === 0) return;
+    if (ids.length === 0) return 0;
     this.cancelPreloading();
     this.gen++;
     this.syncNativeIndex();
@@ -714,6 +805,7 @@ class PlaybackController {
     this.persistSoon();
     this.syncQueueSoon();
     this.checkAutoplay();
+    return items.length;
   }
 
   play(): void {
@@ -757,7 +849,18 @@ class PlaybackController {
     if (!this.remoteCommand('pause')) this.pauseHere();
   }
 
+  /** A room discovered while this phone is playing independently must not take over that queue. */
+  pauseIndependent(seen: Live): void {
+    const client = sharedPlayback();
+    const room = client?.live;
+    if (!client?.controller || !room || this.live || !this.intent || client.receiving ||
+        room.me !== seen.me || room.owner !== seen.owner || room.epoch !== seen.epoch ||
+        room.outputs.includes(room.me) || seen.outputs.includes(seen.me)) return;
+    this.pauseHere();
+  }
+
   private pauseHere(): void {
+    this.pauseVersion++;
     this.cancelPreloading();
     this.gen++;
     if (this.live) {
@@ -768,6 +871,8 @@ class PlaybackController {
     }
     this.commandAt = Date.now();
     this.intent = false;
+    this.heardSlot = '';
+    this.audible = false;
     this.clearNetWait();
     this.pl?.pause();
     this.reconcileSoon();
@@ -779,6 +884,7 @@ class PlaybackController {
 
   /** Release native playback, finalise reporting and retain the queue stopped at its beginning. */
   stop(): void {
+    if (!canEditQueue()) return;
     this.reserveIntent();
     this.stopLive();
     void this.scrobbler.end('replaced', this.positionSec);
@@ -852,7 +958,8 @@ class PlaybackController {
 
   /** Plays the queue item at `index` (tapping a row in Up Next). */
   skipTo(index: number): void {
-    if (this.remoteCommand('skip', { index })) return;
+    // These indices come from the local queue. Room rows use the occurrence-checked shared command.
+    if (!canEditQueue()) return;
     if (!Number.isInteger(index) || index < 0 || index >= this.model.items.length) return;
     this.stopLive();
     this.syncNativeIndex();
@@ -871,11 +978,16 @@ class PlaybackController {
   }
 
   async seekTo(sec: number): Promise<void> {
-    if (this.remoteCommand('seek', { position: Math.max(0, Math.round(sec * 1000)) })) return;
+    const client = sharedPlayback();
+    if (!this.live && client?.managed) {
+      const position = sharedSeekPosition(sec, client.live?.duration ?? 0);
+      if (position !== null) await sendTransport(client, 'seek', { position });
+      return;
+    }
     await this.seekHere(sec);
   }
 
-  private async seekHere(sec: number): Promise<void> {
+  private async seekHere(sec: number, shared = false): Promise<void> {
     if (this.live || this.model.index < 0) return;
     this.cancelPreloading();
     this.gen++;
@@ -884,7 +996,9 @@ class PlaybackController {
     const source = this.loaded ? this.mirror[this.nativeCur] : row ? resolveSource(row) : null;
     if (source?.seekMode === 'none') return;
     const dur = this.durationSec();
-    const target = clamp(Number.isFinite(sec) ? sec : 0, 0, dur > 0 ? Math.max(0, dur - 0.25) : Math.max(0, sec));
+    const ms = shared ? sharedSeekPosition(sec, sharedPlayback()?.live?.duration || dur * 1000) : null;
+    const target = ms !== null ? ms / 1000 :
+      clamp(Number.isFinite(sec) ? sec : 0, 0, dur > 0 ? Math.max(0, dur - 0.25) : Math.max(0, sec));
     this.positionSec = target;
     this.changedAt = Date.now();
     this.seekAt = Date.now();
@@ -900,7 +1014,8 @@ class PlaybackController {
     if (!this.loaded) {
       // A source already being prepared may have captured the old start position. Supersede that
       // rebuild so it cannot overwrite a seek made while buffering/indexing keeps JS busy.
-      void this.requestRebuild();
+      const rebuilt = this.requestRebuild();
+      if (shared) await rebuilt;
       return;
     }
     const slot = this.mirror[this.nativeCur];
@@ -917,6 +1032,11 @@ class PlaybackController {
       }
       return;
     }
+    // A committed shared seek must finish before the receiver measures it.
+    if (shared) {
+      await this.requestRebuild();
+      return;
+    }
     // Transcode: restart the stream at timeOffset (debounced so a drag does not spawn many transcodes).
     if (this.offsetSeekTimer) clearTimeout(this.offsetSeekTimer);
     this.offsetSeekTimer = setTimeout(() => {
@@ -926,6 +1046,7 @@ class PlaybackController {
   }
 
   setShuffle(on: boolean): void {
+    if (!canEditQueue()) return;
     this.cancelPreloading();
     this.gen++;
     this.syncNativeIndex();
@@ -939,6 +1060,7 @@ class PlaybackController {
   }
 
   cycleRepeat(): void {
+    if (!canEditQueue()) return;
     this.syncNativeIndex();
     this.model = Q.setRepeat(this.model, Q.cycleRepeatMode(this.model.repeat));
     this.applyLoop();
@@ -949,6 +1071,7 @@ class PlaybackController {
   }
 
   setRate(r: number): void {
+    if (!canEditQueue()) return;
     const rate = clamp(Number.isFinite(r) ? r : 1, MIN_RATE, MAX_RATE);
     this.rate = rate;
     if (this.pl) this.pl.playbackRate = rate;
@@ -957,17 +1080,18 @@ class PlaybackController {
     this.persistSoon();
   }
 
-  removeAt(index: number): void {
+  removeAt(index: number): boolean {
+    if (!canEditQueue() || !Number.isInteger(index)) return false;
     this.cancelPreloading();
     this.gen++;
     this.syncNativeIndex();
-    if (index < 0 || index >= this.model.items.length) return;
+    if (index < 0 || index >= this.model.items.length) return false;
     const r = Q.removeAt(this.model, index);
     this.model = r.model;
     this.changedAt = Date.now();
     if (this.model.index < 0) {
       this.clearQueue();
-      return;
+      return true;
     }
     if (r.currentRemoved) {
       // Removals are never skips (b.2).
@@ -983,9 +1107,11 @@ class PlaybackController {
     this.persistSoon();
     this.syncQueueSoon();
     this.checkAutoplay();
+    return true;
   }
 
   move(from: number, to: number): void {
+    if (!canEditQueue()) return;
     this.cancelPreloading();
     this.gen++;
     this.syncNativeIndex();
@@ -1001,6 +1127,7 @@ class PlaybackController {
   }
 
   clearUpcoming(): void {
+    if (!canEditQueue()) return;
     this.cancelPreloading();
     this.gen++;
     this.invalidateAutoplay();
@@ -1016,6 +1143,7 @@ class PlaybackController {
 
   /** Stops playback and empties the queue. */
   clearQueue(): void {
+    if (!canEditQueue()) return;
     this.snapshotQueue();
     this.cancelPreloading();
     this.gen++;
@@ -1064,6 +1192,12 @@ class PlaybackController {
     const context: PlayContext = ctx ?? {
       kind: 'radio', id: seed.songId ?? seed.albumId ?? seed.artistId, title: title ? `${title} Radio` : 'Radio',
     };
+    if (!canEditQueue()) {
+      // The shared protocol supports replacement, not appending the radio tail later.
+      const rest = ready ?? await this.buildRadio(seed, RADIO_COUNT, new Set([first]), 'interactive');
+      if (intent !== this.gen || canEditQueue()) return;
+      return this.playSongs([first, ...rest.map(it => it.id).filter(id => id !== first)], 0, context);
+    }
     const started = this.playSongs([first], 0, context);
     const queue = this.model;
     this.radioFill = queue;
@@ -1078,7 +1212,7 @@ class PlaybackController {
     first: string,
     ready?: RadioItem[],
   ): Promise<void> {
-    const current = () => this.radioFill === queue && this.model === queue && !this.live;
+    const current = () => this.radioFill === queue && this.model === queue && !this.live && canEditQueue();
     try {
       await started;
       if (!current()) return;
@@ -1088,12 +1222,13 @@ class PlaybackController {
     } finally {
       if (this.radioFill === queue) {
         this.radioFill = null;
-        if (this.model === queue && !this.live) this.checkAutoplay();
+        if (this.model === queue && !this.live && canEditQueue()) this.checkAutoplay();
       }
     }
   }
 
   setSleepTimer(minutes: number | 'endOfTrack' | null): void {
+    if (minutes !== null && !this.live && !canEditQueue()) return;
     this.sleep = sleepTimerFor(minutes, Date.now());
     this.applyLoop();
     if (this.sleepTimeout) clearTimeout(this.sleepTimeout);
@@ -1142,8 +1277,11 @@ class PlaybackController {
     if (isOfflineNow()) throw new OfflineError();
     const url = station.streamUrl.trim();
     if (!/^https?:\/\/\S+$/i.test(url)) throw new Error('This station has no playable stream address.');
+    const devices = sharedPlayback();
+    if (devices?.controller && this.isOutput(devices)) throw new Error('Leave the group before starting internet radio.');
     this.reserveIntent();
-    this.pause();
+    if (devices?.controller) this.pauseHere();
+    else this.pause();
     // Cancel a queued rebuild before installing the live player. The queue resumes lazily on Play.
     this.unloadNative();
     this.stopLive();
@@ -1280,9 +1418,13 @@ class PlaybackController {
   }
 
   /** Loads a remote queue paused at its saved position ("Continue from …"). */
-  acceptRemoteQueue(offer: RemoteQueueOffer, devices = false): void {
+  acceptRemoteQueue(offer: RemoteQueueOffer): void {
+    if (canEditQueue()) this.loadQueue(offer);
+  }
+
+  private loadQueue(offer: RemoteQueueOffer, devices?: LocalQueue): void {
     if (offer.songIds.length === 0) return;
-    this.snapshotQueue();
+    if (!this.beforeMove) this.snapshotQueue();
     this.stopLive();
     this.syncNativeIndex();
     this.cancelPreloading();
@@ -1290,7 +1432,11 @@ class PlaybackController {
     this.invalidateAutoplay();
     void this.scrobbler.end('replaced', this.positionSec);
     if (this.intent) this.pl?.pause();
-    this.model = Q.createQueue(offer.songIds, { startIndex: offer.index, repeat: this.model.repeat }, this.newId);
+    const repeat = devices?.repeat ?? this.model.repeat;
+    this.model = Q.createQueue(offer.songIds, {
+      startIndex: offer.index, repeat: repeat === 'all' || repeat === 'one' ? repeat : 'off',
+    }, this.newId);
+    if (devices) this.rate = clamp(devices.rate, MIN_RATE, MAX_RATE);
     this.context = { kind: 'queue', title: offer.changedBy ? `Queue from ${offer.changedBy}` : 'Saved queue' };
     this.autoplay = [];
     this.autoplayFor = null;
@@ -1316,11 +1462,13 @@ class PlaybackController {
   /** Explicit action only. Restores a historical queue paused; Play starts it. */
   async resumeQueueSession(id: string): Promise<void> {
     const accountId = this.accountId;
-    if (!accountId) return;
+    if (!accountId || !canEditQueue()) return;
     const saved = sessionPlayback(kv.getSync(sessionsKey(accountId)), accountId, id);
     if (!saved) return;
-    this.snapshotQueue();
     const token = this.reserveIntent();
+    await this.rows.ensure(saved.model.items.slice(Math.max(0, saved.model.index - 2), saved.model.index + 2).map(it => it.songId), { network: false });
+    if (accountId !== this.accountId || !this.isIntentCurrent(token) || !canEditQueue()) return;
+    this.snapshotQueue();
     this.stopLive();
     this.invalidateAutoplay();
     void this.scrobbler.end('replaced', this.positionSec);
@@ -1331,8 +1479,6 @@ class PlaybackController {
     this.positionSec = saved.positionSec;
     this.ended = false;
     this.changedAt = Date.now();
-    await this.rows.ensure(saved.model.items.slice(Math.max(0, saved.model.index - 2), saved.model.index + 2).map(it => it.songId), { network: false });
-    if (accountId !== this.accountId || !this.isIntentCurrent(token)) return;
     this.beginCurrent();
     useProgressStore.setState({ positionSec: this.positionSec });
     this.publish(); this.persistNow(); this.syncQueueSoon();
@@ -1343,11 +1489,17 @@ class PlaybackController {
     usePlayerStore.setState({ recentSessions: id ? listSessions(kv.getSync(sessionsKey(id)), id) : [] });
   }
 
-  private snapshotQueue(): void {
+  private playbackState(): RestoredPlayback {
+    return {
+      model: this.model, positionSec: this.positionSec, context: this.context, rate: this.rate,
+      changedAt: this.changedAt, session: this.scrobbler.snapshot(),
+    };
+  }
+
+  private snapshotQueue(saved = this.playbackState()): void {
     const id = this.accountId;
-    if (!id || this.model.index < 0) return;
-    const playback = serializePlayback({ accountId: id, model: this.model, positionSec: this.positionSec,
-      context: this.context, rate: this.rate, changedAt: this.changedAt, session: null });
+    if (!id || saved.model.index < 0) return;
+    const playback = serializePlayback({ ...saved, accountId: id, session: null });
     kv.setSync(sessionsKey(id), addSession(kv.getSync(sessionsKey(id)), id, playback));
     this.publishSessions();
   }
@@ -1358,6 +1510,17 @@ class PlaybackController {
   private currentRow(): SongRow | null {
     const cur = Q.current(this.model);
     return cur ? (this.rows.get(cur.songId) ?? null) : null;
+  }
+
+  private ensurePlaybackRow(id: string, startSec: number): Promise<void> {
+    const row = this.rows.get(id);
+    let formatFor: string | undefined;
+    if (startSec > 0 && !row?.suffix.trim()) {
+      const account = getAccount();
+      const src = resolveSource(row ?? { id, suffix: '', bitRate: 0 }, { account, timeOffsetSec: startSec });
+      if (account && src?.stageForSeek && !preparedSource(id, src, account.id)) formatFor = id;
+    }
+    return this.rows.ensure([id], { network: true, formatFor });
   }
 
   private durationSec(): number {
@@ -1372,6 +1535,7 @@ class PlaybackController {
   /** The current occurrence changed (or was restored): scrobble session, store, lock screen, volume. */
   private beginCurrent(restored?: PersistedPlaySession | null): void {
     const cur = Q.current(this.model);
+    this.heardSlot = '';
     this.nativeDurationSec = 0;
     this.notAudibleSince = 0;
     if (!cur) {
@@ -1567,7 +1731,7 @@ class PlaybackController {
     }
     const w = desiredWindow(this.model, this.autoplay, { ahead: this.aheadCount() });
     if (!w) return;
-    await this.rows.ensure([cur.songId], { network: true });
+    await this.ensurePlaybackRow(cur.songId, this.positionSec);
     if (seq !== this.rebuildSeq) return;
     this.warmWindowRows(w.slots.filter(s => s.songId !== cur.songId).map(s => s.songId), seq);
     const now = Q.current(this.model);
@@ -1607,7 +1771,8 @@ class PlaybackController {
     this.applyVolume();
     this.updateLockScreen();
     if (this.intent) this.nativePlay();
-    this.publish();
+    // Play retries a failed source in place, without another beginCurrent().
+    this.publish({ error: null });
   }
 
   /** Fetch neighbours without delaying the current item or later native commands. */
@@ -1872,6 +2037,8 @@ class PlaybackController {
     if (!natural) {
       this.invalidateAutoplay();
       if (prev && prev.occurrenceId === slot.occurrenceId) {
+        // A duplicate native slot belongs to this phone, never to a remote queue.
+        if (!canEditQueue()) return;
         if (live > prevIndex) this.next();
         else this.previous();
         return;
@@ -1925,6 +2092,16 @@ class PlaybackController {
   private onStatus(pl: AudioPlaylist, s: AudioPlaylistStatus): void {
     if (pl !== this.pl) return;
     if (this.live) return;
+    const devices = sharedPlayback();
+    const managed = devices?.managed ? devices : null;
+    // Media3 button presses use controller.play/pause. A native focus restore
+    // must never revive a removed or paused output, even during a rebuild.
+    // Discovery can reveal another room while an independent local song is playing.
+    // Removal and Pause both clear intent. A discovery alone must leave that song alone.
+    if (managed && s.playing && !s.isBuffering && !this.intent) {
+      if (pl.playing) this.pauseHere();
+      return;
+    }
     // Native events are queued. Clearing a prepared Media3 playlist can emit ENDED for
     // the empty window, then arrive after add/skipTo/play installed the new selection at
     // the same index. Reject obsolete window snapshots before they change any state.
@@ -1939,6 +2116,8 @@ class PlaybackController {
       return;
     }
     if (!this.loaded) return;
+    // A queued ready/paused snapshot can arrive after Play was accepted.
+    if (managed && s.isLoaded && !s.isBuffering && !s.didJustFinish && s.playing !== pl.playing) return;
     this.syncNativeIndex();
     const now = Date.now();
     const slot = this.mirror[this.nativeCur];
@@ -1966,8 +2145,20 @@ class PlaybackController {
     const audible = fresh && s.playing && !s.isBuffering;
     const buffering = this.intent && (s.isBuffering || (!s.isLoaded && this.pendingSeekSec === null));
 
-    // External play/pause: lock screen, headphones unplugged, interruptions (intent follows the OS).
-    if (fresh && s.isLoaded && !s.isBuffering && now - this.commandAt > EXTERNAL_PAUSE_GRACE_MS && this.pendingSeekSec === null) {
+    // An unplug or focus loss can be the only stopped event, even immediately
+    // after starting. A playlist that has never played is still preparing.
+    if (managed && fresh && slot && this.heardSlot === slot.key && this.intent && !s.playing &&
+        s.isLoaded && !s.isBuffering && !s.didJustFinish && pl.isLoaded && !pl.isBuffering &&
+        this.pendingSeekSec === null && !this.rebuildPending) {
+      this.invalidateAutoplay();
+      managed.interrupted();
+      // A removed phone no longer belongs to the group. Explicit native
+      // pause also clears Expo's delayed resume flag after transient loss.
+      if (this.intent) this.pauseHere();
+      return;
+    }
+    // Standalone playback follows native controls directly.
+    if (!managed && fresh && s.isLoaded && !s.isBuffering && now - this.commandAt > EXTERNAL_PAUSE_GRACE_MS && this.pendingSeekSec === null) {
       if (s.playing && !this.intent) {
         this.cancelPreloading();
         this.gen++;
@@ -1986,6 +2177,7 @@ class PlaybackController {
     }
 
     if (audible) {
+      if (slot && this.intent) this.heardSlot = slot.key;
       this.consecutiveErrors = 0;
       this.notAudibleSince = 0;
       if (slot) this.retries.delete(slot.occurrenceId);
@@ -2196,7 +2388,7 @@ class PlaybackController {
     const pl = this.pl;
     if (!pl) return;
     const row = this.currentRow();
-    const v = this.deviceGain * replayGainVolume(row?.replayGain, useSettings.getState().replayGain) * sleepFadeFactor(this.sleep, Date.now());
+    const v = this.deviceMuted ? 0 : this.deviceGain * replayGainVolume(row?.replayGain, useSettings.getState().replayGain) * sleepFadeFactor(this.sleep, Date.now());
     if (Math.abs(v - this.volume) < 0.002) return;
     this.volume = v;
     try {
@@ -2323,7 +2515,7 @@ class PlaybackController {
   }
 
   private checkAutoplay(): void {
-    if (this.radioFill === this.model) return;
+    if (this.radioFill === this.model || sharedPlayback()?.receiving) return;
     const settings = useSettings.getState();
     const clear = () => {
       if (this.autoplay.length === 0 && this.autoplayFor === null) return;
@@ -2482,7 +2674,7 @@ class PlaybackController {
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = null;
     const accountId = this.accountId;
-    if (!accountId) return;
+    if (!accountId || this.beforeMove) return;
     this.lastPersistAt = Date.now();
     if (this.model.index < 0) {
       kv.removeSync(playbackStorageKey(accountId));
@@ -2491,13 +2683,9 @@ class PlaybackController {
     kv.setSync(
       playbackStorageKey(accountId),
       serializePlayback({
+        ...this.playbackState(),
         accountId,
-        model: this.model,
-        positionSec: this.positionSec,
-        context: this.context,
-        rate: this.rate,
         changedAt: Math.max(this.changedAt, this.remoteSavedAt),
-        session: this.scrobbler.snapshot(),
       }),
     );
   }

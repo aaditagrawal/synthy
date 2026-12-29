@@ -22,7 +22,9 @@ Open Synthy and enter your server address, or try the Navidrome demo.
 
 ## Devices
 
-Open the speaker button in Now Playing or choose **Devices** under playback settings. Select **Enable on this device** on each player signed in with the same account. Choose a device to move the current queue, or tap **+** to try group playback. The current player keeps the sound until the destination confirms playback.
+Open the device button in Now Playing or choose **Devices** under playback settings. Select **Enable on this device** on each player signed in with the same account. Tap the mini player to see the song, seek through it or pause playback on the named output.
+
+Tap a destination to move playback. The source keeps playing until the destination confirms playback. Choose **Add** to listen together or **Remove** to drop one output. You can change the group while paused and press Play once to resume together. If the phone has music playing separately, use **Pause here** first.
 
 The optional Devices service must be available on the same HTTPS server at `/__connect/v1/capabilities`. Devices is off by default. Regular Navidrome and OpenSubsonic playback still works without it. Each output fetches its own stream. Keep the receiving app open when transferring. Bluetooth, background restrictions and buffering may affect group timing.
 

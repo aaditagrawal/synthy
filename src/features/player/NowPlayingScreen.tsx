@@ -15,6 +15,8 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { player, usePlayerStore } from '@/player';
+import { outputLabel } from '@/player/devices';
+import { sharedPlayback, useDevices } from '@/player/outputs';
 import { GlowBackground } from '@/ui/components/GlowBackground';
 import { BlurScene } from '@/ui/components/BlurScene';
 import { haptics } from '@/ui/haptics';
@@ -24,19 +26,19 @@ import { typography } from '@/ui/typography';
 
 import { openSongActions } from '../actions';
 import { Cover } from './Cover';
-import { FONTS, NP, nowPlayingLayout, PLAYER_COLORS, scaleFor } from './look';
+import { outputStatus, remoteControl, type RemoteTrack } from './deviceUi';
+import { FONTS, NP, nowPlayingLayout, PLAYER_COLORS, scaleFor, UPNEXT_MIN_VISIBLE } from './look';
 import { LyricsSheet } from './LyricsSheet';
 import { Marquee } from './Marquee';
 import { coverSwipeDirection, playingFromLabel } from './np-logic';
-import { PlayerSeek } from './PlayerSeek';
+import { PlayerSeek, RemoteSeek } from './PlayerSeek';
 import { PlaybackWaitLabel } from './PlaybackWaitLabel';
 import { QualitySheet } from './QualitySheet';
-import { DevicesPanel } from './DevicesPanel';
-import { useDevices } from '@/player/outputs';
 import { QueueSleepSheet } from './QueueSheets';
-import { SecondaryRow } from './SecondaryRow';
+import { HeartButton, SecondaryRow } from './SecondaryRow';
 import { Transport } from './Transport';
 import { UpNextSheet } from './UpNextSheet';
+import { useLocalTrackGuard, useRemoteTrack } from './useRemoteTrack';
 
 const DISMISS_DISTANCE = 120;
 const DISMISS_VELOCITY = 900;
@@ -56,37 +58,56 @@ function goToAlbum(albumId: string) {
   router.push({ pathname: '/album/[id]', params: { id: albumId } });
 }
 
-function Header() {
+function Header({ remote, onDevices }: { remote: RemoteTrack | null; onDevices(): void }) {
   const context = usePlayerStore((s) => s.context);
   const songId = usePlayerStore((s) => s.current?.id ?? null);
   const index = usePlayerStore((s) => s.index);
   const live = usePlayerStore((s) => s.liveStream);
-  const subtitle = playingFromLabel(context?.title, !!live);
+  const group = useDevices(s => !live && !remote && s.live && s.live.outputs.length > 1 ? s.live : null);
+  const subtitle = remote ? `Track ${remote.state.index + 1} of ${remote.ids.length}` : playingFromLabel(context?.title, !!live);
   return (
     <View style={styles.header}>
       <Pressable onPress={close} hitSlop={8} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="Close player">
         <Icon name="chevronDown" size={NP.header.iconSize} color={PLAYER_COLORS.icon} />
       </Pressable>
-      <View style={styles.headerText} accessibilityRole="header">
+      <Pressable
+        style={styles.headerText}
+        accessibilityRole={group ? 'button' : 'header'}
+        accessibilityLabel={group ? outputLabel(group) : undefined}
+        accessibilityHint={group ? 'Choose devices' : undefined}
+        disabled={!group}
+        onPress={onDevices}
+      >
         <Text style={typography.headerTitle} numberOfLines={1}>
           Now Playing
         </Text>
-        {subtitle ? (
+        {group ? (
+          <View style={styles.route}>
+            <Icon name="speaker" size={14} color={PLAYER_COLORS.accent} />
+            <Text style={[typography.headerSubtitle, styles.routeLabel]} numberOfLines={1}>{outputStatus(group)}</Text>
+          </View>
+        ) : subtitle ? (
           <Text style={typography.headerSubtitle} numberOfLines={1}>
             {subtitle}
           </Text>
         ) : null}
-      </View>
-      <Pressable
-        onPress={() => songId && openSongActions(songId, { context: context ?? undefined, queueIndex: index >= 0 ? index : undefined })}
-        disabled={!songId || !!live}
-        hitSlop={8}
-        style={[styles.headerButton, styles.headerButtonRight]}
-        accessibilityRole="button"
-        accessibilityLabel="More actions"
-      >
-        <Icon name="moreVertical" size={NP.header.iconSize} color={PLAYER_COLORS.icon} />
       </Pressable>
+      {remote ? (
+        <View style={[styles.headerButton, styles.favorite]}>
+          {remote.row && <HeartButton centered songId={remote.id} knownStarred={!!remote.row.starredAt} />}
+        </View>
+      ) : (
+        <Pressable
+          onPress={() => songId && openSongActions(songId, { context: context ?? undefined, queueIndex: index >= 0 ? index : undefined })}
+          disabled={!songId || !!live}
+          hitSlop={8}
+          style={[styles.headerButton, styles.headerButtonRight]}
+          accessibilityRole="button"
+          accessibilityLabel="More actions"
+        >
+          <Icon name="moreVertical" size={NP.header.iconSize} color={PLAYER_COLORS.icon} />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -107,15 +128,20 @@ function StationArt({ size, name }: { size: number; name: string }) {
   );
 }
 
-function Artwork({ size }: { size: number }) {
-  const coverArt = usePlayerStore((s) => s.current?.coverArt ?? null);
-  const title = usePlayerStore((s) => s.current?.title ?? '');
+function Artwork({ size, remote }: { size: number; remote: RemoteTrack | null }) {
+  const stillLocal = useLocalTrackGuard();
+  const hasNext = !remote || remote.hasNext;
+  const coverArt = usePlayerStore((s) => remote ? remote.row?.coverArt : s.current?.coverArt);
+  const title = usePlayerStore((s) => remote ? remote.title : s.current?.title ?? '');
   const x = useSharedValue(0);
   const startX = useSharedValue(0);
 
   const skip = (dir: 1 | -1) => {
+    if ((!remote && !stillLocal()) || (dir > 0 && !hasNext)) return;
     haptics.selection();
-    if (dir > 0) player.next();
+    if (remote) {
+      void remoteControl(sharedPlayback(), remote.state, dir > 0 ? 'next' : 'previous');
+    } else if (dir > 0) player.next();
     else player.previous();
   };
 
@@ -131,7 +157,7 @@ function Artwork({ size }: { size: number }) {
     })
     .onEnd((e, success) => {
       const dir = success ? coverSwipeDirection(x.get(), e.velocityX, size) : 0;
-      if (dir === 0) {
+      if (dir === 0 || (dir > 0 && !hasNext)) {
         x.value = withSpring(0, { damping: 20, stiffness: 240 });
         return;
       }
@@ -155,14 +181,14 @@ function Artwork({ size }: { size: number }) {
         accessible
         accessibilityRole="image"
         accessibilityLabel={title ? `Artwork for ${title}` : 'Artwork'}
-        accessibilityHint="Swipe left for the next song, right for the previous one"
+        accessibilityHint={hasNext ? 'Swipe left for the next song, right for the previous one' : 'Swipe right for the previous song'}
         accessibilityActions={[
-          { name: 'next', label: 'Next song' },
+          ...(hasNext ? [{ name: 'next', label: 'Next song' }] : []),
           { name: 'previous', label: 'Previous song' },
         ]}
-        onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'next' ? player.next() : player.previous())}
+        onAccessibilityAction={(e) => skip(e.nativeEvent.actionName === 'next' ? 1 : -1)}
       >
-        <Cover coverArtId={coverArt} size={size} radius={radii.card} priority="high" />
+        <Cover coverArtId={coverArt} size={size} radius={radii.card} priority="high" recyclingKey={remote?.id} />
       </Animated.View>
     </GestureDetector>
   );
@@ -174,21 +200,22 @@ function stationHost(url: string | undefined): string {
   return m ? m[1].replace(/^www\./i, '') : '';
 }
 
-function TrackMeta() {
-  const title = usePlayerStore((s) => s.liveStream?.name ?? s.current?.title ?? '');
-  const artist = usePlayerStore((s) => (s.liveStream ? '' : (s.current?.displayArtist || s.current?.artist || '')));
-  const host = usePlayerStore((s) => stationHost(s.liveStream?.homePageUrl));
-  const artistId = usePlayerStore((s) => s.current?.artistId || s.current?.artists[0]?.id || null);
-  const album = usePlayerStore((s) => (s.liveStream ? '' : (s.current?.album.trim() ?? '')));
-  const albumId = usePlayerStore((s) => s.current?.albumId || null);
-  const playing = usePlayerStore((s) => s.isPlaying);
-  const live = usePlayerStore((s) => !!s.liveStream);
+function TrackMeta({ remote }: { remote: RemoteTrack | null }) {
+  const song = usePlayerStore(s => remote ? remote.row : s.current);
+  const live = usePlayerStore(s => s.liveStream);
+  const playing = usePlayerStore(s => remote ? remote.state.playing : s.isPlaying);
+  const title = live?.name ?? remote?.title ?? song?.title ?? '';
+  const artist = live ? '' : remote ? remote.artist : song?.displayArtist || song?.artist || '';
+  const host = stationHost(live?.homePageUrl);
+  const artistId = song?.artistId || song?.artists[0]?.id;
+  const album = live ? '' : song?.album.trim();
+  const albumId = song?.albumId;
   return (
     <View style={styles.meta}>
       <Marquee text={title || 'Nothing playing'} style={styles.title} active={playing} accessibilityLabel={title || 'Nothing playing'} />
       <Pressable
         onPress={artistId && !live ? () => goToArtist(artistId) : undefined}
-        disabled={!artistId || live}
+        disabled={!artistId || !!live}
         style={styles.artistTap}
         accessibilityRole={artistId && !live ? 'link' : 'text'}
         accessibilityLabel={artist ? `Artist: ${artist}` : undefined}
@@ -245,13 +272,25 @@ export function NowPlayingScreen() {
   const s = scaleFor(width);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
-  const remote = useDevices(state => state.remote);
+  const remote = useRemoteTrack();
+  const version = useDevices(s => s.outputVersion);
+  const localId = usePlayerStore(s => s.queue[s.index]?.occurrenceId);
+  const occurrence = remote ? [version, remote.state.playId, remote.state.index, remote.id].join(':') : `${version}:${localId}`;
+  // Once Up Next is down to its header, let extra-large text or a short
+  // landscape window scroll without losing the output control underneath it.
+  const constrained = !!remote && layout.sheetTop >= height - UPNEXT_MIN_VISIBLE;
+  const Column = constrained ? ScrollView : View;
+  const cover = constrained ? Math.min(80, layout.cover) : layout.cover;
   const [sleepOpen, setSleepOpen] = useState(false);
   const liveName = usePlayerStore((s) => s.liveStream?.name ?? '');
 
   // The lyrics / quality sheets render inside this screen (not in a native Modal), so Android back
   // closes the open sheet first instead of dismissing the whole player.
-  const sheetOpen = (!remote || live) && (lyricsOpen || qualityOpen || sleepOpen);
+  const sheetOpen = qualityOpen || lyricsOpen || sleepOpen;
+  // A transfer can arrive while the local lyrics or sleep controls are open.
+  // Discard those sheets so they cannot reappear for an unrelated queue.
+  if (remote && lyricsOpen) setLyricsOpen(false);
+  if (remote && sleepOpen) setSleepOpen(false);
   useEffect(() => {
     if (!sheetOpen) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -266,6 +305,7 @@ export function NowPlayingScreen() {
   const y = useSharedValue(0);
   const startY = useSharedValue(0);
   const dismiss = Gesture.Pan()
+    .enabled(!constrained)
     .activeOffsetY(12)
     .failOffsetX([-20, 20])
     .onStart(() => {
@@ -286,52 +326,61 @@ export function NowPlayingScreen() {
     });
   const pageStyle = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }));
 
-  if (remote && !live) return (
-    <View style={[styles.root, { paddingTop: insets.top + 6 }]}>
-      <GlowBackground variant="player" />
-      <Header />
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 12, paddingBottom: insets.bottom + 26 }}>
-        <DevicesPanel />
-      </ScrollView>
-    </View>
-  );
+  const openDevices = () => setQualityOpen(true);
 
   return (
     <View style={styles.root}>
       <Animated.View style={[styles.root, pageStyle]}>
         <BlurScene overlay={<>
-          {hasSong && !live ? <UpNextSheet restingTop={layout.sheetTop} /> : null}
-          <LyricsSheet visible={lyricsOpen} onClose={() => setLyricsOpen(false)} />
+          {(remote || hasSong) && !live ? <UpNextSheet key={version} restingTop={layout.sheetTop} remote={remote} /> : null}
+          {!remote && <LyricsSheet visible={lyricsOpen} onClose={() => setLyricsOpen(false)} />}
           <QualitySheet visible={qualityOpen} onClose={() => setQualityOpen(false)} />
-          <QueueSleepSheet visible={sleepOpen} onClose={() => setSleepOpen(false)} />
+          {!remote && <QueueSleepSheet visible={sleepOpen} onClose={() => setSleepOpen(false)} />}
         </>}>
         <GlowBackground variant="player" />
-        <GestureDetector gesture={dismiss}>
-          <View collapsable={false} style={{ paddingTop: insets.top + NP.header.topGap }}>
-            <Header />
-            <View style={{ height: s(NP.coverTop) }} />
-            <View style={styles.center}>
-              {live ? <StationArt size={layout.cover} name={liveName} /> : <Artwork size={layout.cover} />}
-            </View>
-            <View style={{ paddingHorizontal: layout.inset, paddingTop: s(NP.titleGap) }}>
-              <View onLayout={event => {
-                const next = Math.ceil(event.nativeEvent.layout.height);
-                setMetadataHeight(current => current === next ? current : next);
-              }}>
-                <TrackMeta />
+        <Column style={constrained ? { height: layout.sheetTop, flexGrow: 0 } : undefined}>
+          <GestureDetector gesture={dismiss}>
+            <View collapsable={false} style={{ paddingTop: insets.top + NP.header.topGap }}>
+              <Header remote={remote} onDevices={openDevices} />
+              <View style={{ height: s(NP.coverTop) }} />
+              <View style={styles.center}>
+                {live ? <StationArt size={cover} name={liveName} /> : <Artwork key={occurrence} size={cover} remote={remote} />}
+              </View>
+              <View style={{ paddingHorizontal: layout.inset, paddingTop: s(NP.titleGap) }}>
+                <View onLayout={event => {
+                  const next = Math.ceil(event.nativeEvent.layout.height);
+                  setMetadataHeight(current => current === next ? current : next);
+                }}>
+                  <TrackMeta remote={remote} />
+                </View>
               </View>
             </View>
+          </GestureDetector>
+          <View style={{ paddingHorizontal: layout.inset }}>
+            <View style={{ height: s(NP.sliderGap) }} />
+            {live ? <View style={styles.radioStatus}><PlaybackWaitLabel live /></View> :
+              remote ? <RemoteSeek key={occurrence} state={remote.state} /> : <PlayerSeek key={occurrence} />}
+            <View style={{ height: NP.transportGap }} />
+            <Transport key={version} scale={s(NP.playSize) / NP.playSize} remote={remote} />
+            <View style={{ height: s(NP.secondaryGap) }} />
+            {remote ? (
+              <Pressable onPress={openDevices} style={({ pressed }) => [styles.route, styles.output, pressed && styles.pressed]}
+                accessibilityRole="button" accessibilityLabel={outputLabel(remote.state)} accessibilityHint="Choose devices"
+                testID="player-output">
+                <Icon name="speaker" size={19} color={PLAYER_COLORS.accent} />
+                <Text style={[typography.rowTitleLarge, styles.routeLabel]} numberOfLines={1} ellipsizeMode="middle">
+                  {outputStatus(remote.state, width / fontScale < 210)}
+                </Text>
+                <Icon name="chevronRight" size={16} color={PLAYER_COLORS.iconSoft} />
+              </Pressable>
+            ) : (
+              <>
+                <SecondaryRow onQuality={openDevices} onLyrics={() => setLyricsOpen(true)} onSleep={() => setSleepOpen(true)} />
+                <PlayerError />
+              </>
+            )}
           </View>
-        </GestureDetector>
-        <View style={{ paddingHorizontal: layout.inset }}>
-          <View style={{ height: s(NP.sliderGap) }} />
-          {live ? <View style={styles.radioStatus}><PlaybackWaitLabel live /></View> : <PlayerSeek />}
-          <View style={{ height: NP.transportGap }} />
-          <Transport scale={s(NP.playSize) / NP.playSize} />
-          <View style={{ height: s(NP.secondaryGap) }} />
-          <SecondaryRow onQuality={() => setQualityOpen(true)} onLyrics={() => setLyricsOpen(true)} onSleep={() => setSleepOpen(true)} />
-          <PlayerError />
-        </View>
+        </Column>
         </BlurScene>
       </Animated.View>
     </View>
@@ -351,6 +400,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerButtonRight: { marginRight: -NP.header.kebabPull },
+  favorite: { width: 48, height: 48, marginTop: NP.header.iconCenter - 24 },
+  route: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  routeLabel: { flexShrink: 1, color: PLAYER_COLORS.accent },
+  output: { minHeight: 48, marginVertical: (NP.secondaryHeight - 48) / 2 },
+  pressed: { opacity: 0.62 },
   headerText: { flex: 1, alignItems: 'center', gap: 2, marginTop: NP.header.textTop },
   center: { alignItems: 'center' },
   artwork: { borderRadius: radii.card, overflow: 'hidden' },

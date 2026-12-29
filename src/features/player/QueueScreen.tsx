@@ -10,8 +10,8 @@ import { useThemedStyles } from '@/ui/theme';
 // traversal, which is exactly what is shown and what player.move() edits.
 
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
-import { router } from 'expo-router';
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View, type ScrollViewProps } from 'react-native';
 import Animated, {
   scrollTo,
@@ -25,6 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { player, usePlayerStore } from '@/player';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import type { QueueItem } from '@/player/types';
 import { useSettings } from '@/state/settings';
 import { Equalizer } from '@/ui/components/Equalizer';
@@ -129,6 +130,18 @@ function resetDragValues(drag: QueueDragState) {
 }
 
 export function QueueScreen() {
+  const version = useDevices(s => s.remote ? null : s.outputVersion);
+  // Unmount the editor immediately, including any gesture and dialog. A covered
+  // queue route may only pop itself once it is in focus again.
+  useFocusEffect(useCallback(() => {
+    if (version !== null) return;
+    if (router.canGoBack()) router.back();
+    else router.replace('/player');
+  }, [version]));
+  return version === null ? null : <LocalQueue key={version} version={version} />;
+}
+
+function LocalQueue({ version }: { version: number }) {
   const themedStyles = useThemedStyles(styles);
   const insets = useSafeAreaInsets();
   const bottomPad = useBottomInset('chrome');
@@ -214,7 +227,7 @@ export function QueueScreen() {
     const occ = snapshot.current[pos];
     const st = usePlayerStore.getState();
     const i = occ ? occurrenceIndex(st.queue, occ) : -1;
-    if (!occ || i <= st.index) {
+    if (!canEditQueue(version) || !occ || i <= st.index) {
       resetDragValues(drag);
       return;
     }
@@ -227,7 +240,7 @@ export function QueueScreen() {
 
   const onDragRelease = (pos: number, to: number) => {
     autoScroll.setActive(false);
-    if (to !== pos) {
+    if (to !== pos && canEditQueue(version)) {
       const plan = planDrag(snapshot.current, pos, to);
       const st = usePlayerStore.getState();
       const m = plan ? resolveDragMove(st.queue.map((q) => q.occurrenceId), st.index, plan) : null;
@@ -242,16 +255,17 @@ export function QueueScreen() {
   };
 
   const onRemove = (occ: string): boolean => {
+    if (!canEditQueue(version)) return false;
     const st = usePlayerStore.getState();
     const i = occurrenceIndex(st.queue, occ);
-    if (i < 0 || i <= st.index) return false;
-    player.removeAt(i);
+    if (i < 0 || i <= st.index || !player.removeAt(i)) return false;
     haptics.tap();
     AccessibilityInfo.announceForAccessibility('Removed from queue');
     return true;
   };
 
   const onStep = (occ: string, dir: -1 | 1) => {
+    if (!canEditQueue(version)) return;
     const st = usePlayerStore.getState();
     const m = stepMove(st.queue.length, st.index, occurrenceIndex(st.queue, occ), dir);
     if (!m) return;
@@ -259,13 +273,17 @@ export function QueueScreen() {
     AccessibilityInfo.announceForAccessibility(`Moved to position ${m.to - st.index} of ${st.queue.length - st.index - 1} in Up next`);
   };
 
-  const onPress = (i: number) => player.skipTo(i);
+  const onPress = (i: number) => {
+    if (canEditQueue(version) && queue[i] && queue[i] === usePlayerStore.getState().queue[i]) player.skipTo(i);
+  };
   const onMore = (i: number) => {
-    const it = usePlayerStore.getState().queue[i];
-    if (it) openSongActions(it.songId, { queueIndex: i, context: context ?? undefined });
+    if (!canEditQueue(version)) return;
+    const it = queue[i];
+    if (it && it === usePlayerStore.getState().queue[i]) openSongActions(it.songId, { queueIndex: i, context: context ?? undefined });
   };
   const onAutoMore = (k: number) => {
-    const it = usePlayerStore.getState().autoplayItems[k];
+    if (!canEditQueue(version)) return;
+    const it = autoplayItems[k];
     if (it) openSongActions(it.songId, { context: context ?? undefined });
   };
 

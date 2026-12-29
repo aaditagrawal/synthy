@@ -13,6 +13,7 @@ import { getSong } from '@/db/repo/songs';
 import { useCollectionDownloadState, useDownloadState } from '@/downloads/hooks';
 import { isOfflineNow, useIsOffline } from '@/downloads/network';
 import { usePlayerStore } from '@/player';
+import { useDevices } from '@/player/outputs';
 import { songRowFromApi } from '@/player/rows';
 import { getAccount, getClientOrNull, useSession } from '@/state/session';
 import { haptics } from '@/ui/haptics';
@@ -23,6 +24,7 @@ import { fonts, typography } from '@/ui/typography';
 
 import { Cover } from '../player/Cover';
 import {
+  actionsForPlayer,
   albumActionItems,
   artistActionItems,
   isPlaylistEditable,
@@ -176,6 +178,10 @@ export function ActionSheetHost() {
   const target = useActionSheet((s) => s.target);
   const nonce = useActionSheet((s) => s.nonce);
   const close = useActionSheet((s) => s.close);
+  const queueUnavailable = useDevices(s => s.remote && target?.kind === 'song' && target.queueIndex != null);
+  useEffect(() => {
+    if (queueUnavailable) close();
+  }, [queueUnavailable, close]);
   // Results are tagged with the open() nonce so a new target never shows the previous subject.
   const [loaded, setLoaded] = useState<{ nonce: number; subject: Subject | null; failed: boolean }>({
     nonce: -1,
@@ -298,6 +304,8 @@ function SheetBody({
   const collection = useCollectionDownloadState(pinKind, target.kind === 'album' || target.kind === 'playlist' ? subject.id : null);
   const [busy, setBusy] = useState<ActionKey | null>(null);
   const currentIndex = usePlayerStore((s) => s.index);
+  const remote = useDevices(s => s.remote);
+  const outputVersion = useDevices(s => s.outputVersion);
 
   const online = !offline;
   let items: ActionItem[];
@@ -349,7 +357,7 @@ function SheetBody({
   }
 
   const onItem = async (item: ActionItem) => {
-    if (item.disabled || busy) return;
+    if (item.disabled || busy || useDevices.getState().outputVersion !== outputVersion) return;
     haptics.selection();
     setBusy(item.key);
     // Settled without try/finally so the React Compiler keeps optimizing this component (PERF-05).
@@ -385,9 +393,9 @@ function SheetBody({
 
   return (
     <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={themedStyles.list} bounces={false}>
-      {items.map((item) => (
+      {actionsForPlayer(items, remote).map((item) => (
         <Pressable
-          key={item.key}
+          key={`${outputVersion}:${item.key}`}
           onPress={() => void onItem(item)}
           disabled={item.disabled}
           style={({ pressed }) => [themedStyles.item, pressed && themedStyles.itemPressed, item.disabled && themedStyles.itemDisabled]}

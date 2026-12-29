@@ -28,6 +28,8 @@ export interface OverlaySheetProps {
   /** Extra bottom padding beyond the safe area. */
   bottomPadding?: number;
   accessibilityLabel?: string;
+  /** Ignore presses on moving rows until the entrance transition has finished. */
+  waitForOpen?: boolean;
 }
 
 const OPEN_MS = 260;
@@ -59,19 +61,24 @@ export function OverlaySheet({
   backdropOpacity = 0.55,
   bottomPadding = 0,
   accessibilityLabel,
+  waitForOpen = false,
 }: OverlaySheetProps) {
   const { height: winH } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [mounted, setMounted] = useState(visible);
+  const [ready, setReady] = useState(!waitForOpen);
   // Mount as soon as `visible` turns on (state adjusted during render, not in an effect).
   if (visible && !mounted) setMounted(true);
+  if (!visible && waitForOpen && ready) setReady(false);
   const closed = useSharedValue(1);
   const dragStart = useSharedValue(0);
   const sheetH = useSharedValue(height ?? winH);
 
   useEffect(() => {
     if (visible) {
-      closed.set(withTiming(0, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
+      closed.set(withTiming(0, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }, (done) => {
+        if (done && waitForOpen) scheduleOnRN(setReady, true);
+      }));
     } else if (mounted) {
       closed.set(
         withTiming(1, { duration: CLOSE_MS, easing: Easing.in(Easing.cubic) }, (done) => {
@@ -79,11 +86,11 @@ export function OverlaySheet({
         }),
       );
     }
-  }, [visible, mounted, closed]);
+  }, [visible, mounted, closed, waitForOpen]);
 
   const drag = usePanGesture({
     activeOffsetY: [-6, 6],
-    enabled: visible,
+    enabled: visible && (!waitForOpen || ready),
     onActivate: () => {
       'worklet';
       cancelAnimation(closed);
@@ -115,6 +122,9 @@ export function OverlaySheet({
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
       </Animated.View>
       <Animated.View
+        pointerEvents={waitForOpen && !ready ? 'box-only' : 'auto'}
+        accessibilityElementsHidden={waitForOpen && !ready}
+        importantForAccessibility={waitForOpen && !ready ? 'no-hide-descendants' : 'auto'}
         style={[
           styles.sheet,
           height != null ? { height } : { maxHeight: maxH },

@@ -5,6 +5,8 @@ import { readNetworkNow, useNetwork } from '../downloads/network';
 import { hydrateSession, useSession } from '../state/session';
 import { kv } from '../state/storage';
 import { parsePlayback, playbackStorageKey } from '../player/persist';
+import { canSkipNext } from '../player/devices';
+import { sharedPlayback, useDevices } from '../player/outputs';
 import { usePlayerStore } from '../player/store';
 import { browse, getItem, isGenericVoice, onMissingCarArtwork, queueTarget, resolvePlayback, resumeItem, resumeMediaId, search, type CarItem, type CarVoice } from './catalog';
 
@@ -51,6 +53,9 @@ usePlayerStore.subscribe((state, previous) => {
   if (state.shuffle !== previous.shuffle || state.repeat !== previous.repeat) bridge.setAutoPlaybackModes(state.shuffle, state.repeat);
   if (state.queue !== previous.queue || state.index !== previous.index) invalidateSoon('queue');
 });
+useDevices.subscribe((state, previous) => {
+  if (state.remote !== previous.remote) invalidateSoon('queue');
+});
 // Pages never wait for artwork. Each fetched batch invalidates artwork_cache, so the car reloads its lists.
 onMissingCarArtwork(covers => {
   const account = currentAccountId();
@@ -75,7 +80,11 @@ async function transport(
   if (!current()) return unavailable;
 
   const state = usePlayerStore.getState();
-  const resume = state.queue.length > 0 || !!state.liveStream;
+  // A speaker can be controlled without a local queue. A Media3 Play in
+  // that state must not select an unrelated library item as a fallback.
+  const devices = state.liveStream ? null : sharedPlayback();
+  const remote = devices?.controller ? devices.live : null;
+  const resume = !!remote || state.queue.length > 0 || !!state.liveStream;
   switch (action) {
     case 'play':
       if (resume) { controller.play(); return 0; }
@@ -87,18 +96,32 @@ async function transport(
       if (value === resumeMediaId(accountId)) return resume ? 0 : invalid;
       // Up next rows move within the current queue. Media3 sends Play next if the car asked for it.
       const target = queueTarget(value);
-      if (target !== null) { controller.skipTo(target); return 0; }
+      if (target !== null) {
+        if (remote) return unavailable;
+        controller.skipTo(target);
+        return 0;
+      }
       break;
     }
-    case 'shuffle': controller.setShuffle(!state.shuffle); return 0;
-    case 'repeat': controller.cycleRepeat(); return 0;
+    case 'shuffle':
+    case 'repeat':
+      if (remote) return unavailable;
+      if (action === 'shuffle') controller.setShuffle(!state.shuffle);
+      else controller.cycleRepeat();
+      return 0;
     case 'pause': controller.pause(); return 0;
-    case 'next': controller.next(); return 0;
+    case 'next':
+      if (remote && !canSkipNext(remote)) return unavailable;
+      controller.next();
+      return 0;
     case 'previous': controller.previous(); return 0;
-    case 'stop': controller.stop(); return 0;
+    case 'stop':
+      if (devices?.managed) controller.pause();
+      else controller.stop();
+      return 0;
     case 'seek': {
       const ms = Number(value);
-      if (!value || !Number.isFinite(ms) || ms < 0 || !state.canSeek) return invalid;
+      if (!value || !Number.isFinite(ms) || ms < 0 || !(remote ? remote.duration > 0 : state.canSeek)) return invalid;
       await controller.seekTo(ms / 1000);
       return 0;
     }
@@ -115,7 +138,7 @@ async function transport(
   // playSongs synchronously takes ownership of this queue before it prepares its native window.
   const preparationIntent = controller.intentToken;
   await preparation;
-  if (!current() || !controller.isIntentCurrent(preparationIntent) || usePlayerStore.getState().error) return unavailable;
+  if (!current() || !controller.isIntentCurrent(preparationIntent) || (!remote && usePlayerStore.getState().error)) return unavailable;
   if (action === 'play') controller.play();
   return 0;
 }
@@ -142,11 +165,14 @@ export async function handleCarRequest(request: CarRequest): Promise<void> {
     } else if (!accountId) code = signedOut;
     else if (action === 'search' || action === 'searchCount') items = await search(value, offset, limit);
     else if (action === 'resumeItem' || action === 'item') {
-      // The OS may query at boot. Read the saved position and local metadata without creating a player.
-      const saved = parsePlayback(kv.getSync(playbackStorageKey(accountId)), accountId);
-      const songId = saved && saved.model.items[saved.model.index]?.songId;
-      const item = saved && songId && await resumeItem(accountId, songId, saved.positionSec);
-      if (item) items = [item];
+      // At boot read the saved position without creating a player. While controlling
+      // a room, the Resume item must describe the song that Play will actually start.
+      const { remote, live, outputVersion } = useDevices.getState();
+      const room = remote && !usePlayerStore.getState().liveStream ? live : null;
+      const saved = room ? null : parsePlayback(kv.getSync(playbackStorageKey(accountId)), accountId);
+      const songId = room ? room.queue.split(',')[room.index] : saved?.model.items[saved.model.index]?.songId;
+      const item = songId && await resumeItem(accountId, songId, room ? room.position / 1000 : saved?.positionSec ?? 0);
+      if (item && useDevices.getState().outputVersion === outputVersion) items = [item];
       else if (action === 'item') code = invalid;
     }
     else code = await transport(request, accountId, current);

@@ -1,21 +1,25 @@
 // Output / quality info sheet opened from the speaker icon on Now Playing: what is playing
 // (Downloaded / Original / Transcoded), the file's facts, the connection and the output.
 
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { DevicesPanel } from './DevicesPanel';
-import { useDevices } from '@/player/outputs';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ScrollViewInstance } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isSubsonicError } from '@/api/errors';
 import { downloads } from '@/downloads/manager';
 import { isOfflineNow, useIsOffline, useNetwork } from '@/downloads/network';
 import { usePlayerStore } from '@/player';
+import { useDevices } from '@/player/outputs';
 import { getClientOrNull, useSession } from '@/state/session';
 import { streamPresetFor, useSettings } from '@/state/settings';
+import { Icon } from '@/ui/icons';
 import { metrics, radii, spacing } from '@/ui/tokens';
 import { typography } from '@/ui/typography';
 
 import { OverlaySheet } from '../actions/OverlaySheet';
+import { DevicesPanel } from './DevicesPanel';
+import { deviceRowLayout } from './deviceUi';
 import { FONTS, PLAYER_COLORS } from './look';
 import { describeQuality } from './quality';
 
@@ -43,7 +47,60 @@ function probeJukebox(accountId: string): Promise<boolean> {
 }
 
 export function QualitySheet({ visible, onClose, modal = false }: { visible: boolean; onClose(): void; modal?: boolean }) {
+  const radio = usePlayerStore(s => !!s.liveStream);
+  return (
+    <OverlaySheet visible={visible} waitForOpen modal={modal} onClose={onClose} sheetStyle={styles.sheet}
+      accessibilityLabel={radio ? 'Internet radio' : 'Devices'}>
+      <SheetBody radio={radio} onClose={onClose} />
+    </OverlaySheet>
+  );
+}
+
+// Keep a stable viewport while a device joins, leaves or starts reporting volume.
+// Extra rows and quality details scroll inside it instead of moving the tapped target.
+function SheetBody({ radio, onClose }: { radio: boolean; onClose(): void }) {
+  const { width, height, fontScale } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const count = useDevices(s => s.live?.devices.length ?? 0);
+  const [rows, setRows] = useState(count);
+  if (Boolean(rows) !== Boolean(count)) setRows(count);
+  const [open, setOpen] = useState<'quality' | 'settings' | null>(null);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const reveal = useRef(false);
+  const reducedMotion = useReducedMotion();
+  const toggle = (panel: 'quality' | 'settings') => {
+    reveal.current = open !== panel;
+    setOpen(open === panel ? null : panel);
+  };
   const remote = useDevices(s => s.remote);
+  const hasSong = usePlayerStore(s => !!s.current);
+  const [extraHeight] = useState(!remote && hasSong ? 202 : 154);
+  const { rowHeight } = deviceRowLayout(width, fontScale);
+  const room = Math.max(120, Math.min(height * 0.87 - insets.bottom - 26, rows * rowHeight + extraHeight));
+  return (
+    <ScrollView ref={scroll} style={!radio && rows ? { height: room } : undefined} contentContainerStyle={styles.body}
+      onContentSizeChange={() => {
+        if (!reveal.current) return;
+        reveal.current = false;
+        scroll.current?.scrollToEnd({ animated: !reducedMotion });
+      }}>
+      {!radio && <DevicesPanel onClose={onClose} settings={open === 'settings'} onSettings={() => toggle('settings')} />}
+      {radio ? <QualityDetails /> : !remote && hasSong && (
+        <>
+          <Pressable accessibilityRole="button" accessibilityLabel="Playback quality" accessibilityState={{ expanded: open === 'quality' }}
+            style={styles.disclosure} onPress={() => toggle('quality')}>
+            <Icon name="waveform" size={17} color={PLAYER_COLORS.iconSoft} />
+            <Text style={styles.link}>Playback quality</Text>
+            <Icon name={open === 'quality' ? 'chevronUp' : 'chevronDown'} size={16} color={PLAYER_COLORS.iconSoft} />
+          </Pressable>
+          {open === 'quality' && <QualityDetails />}
+        </>
+      )}
+    </ScrollView>
+  );
+}
+
+function QualityDetails() {
   const current = usePlayerStore((s) => s.current);
   const played = usePlayerStore((s) => s.quality);
   const liveStream = usePlayerStore((s) => s.liveStream);
@@ -57,13 +114,13 @@ export function QualitySheet({ visible, onClose, modal = false }: { visible: boo
   const [jukebox, setJukebox] = useState(false);
 
   useEffect(() => {
-    if (!visible || !accountId || !canJukebox || offline) return;
+    if (!accountId || !canJukebox || offline) return;
     let alive = true;
     void probeJukebox(accountId).then((on) => alive && setJukebox(on));
     return () => {
       alive = false;
     };
-  }, [visible, accountId, canJukebox, offline]);
+  }, [accountId, canJukebox, offline]);
 
   const cellular = network === 'cellular' || metered === true;
   const info = current
@@ -77,50 +134,47 @@ export function QualitySheet({ visible, onClose, modal = false }: { visible: boo
     : null;
 
   return (
-    <OverlaySheet visible={visible} modal={modal} onClose={onClose} sheetStyle={styles.sheet} accessibilityLabel="Devices and playback quality">
-      <ScrollView contentContainerStyle={styles.body}>
-        {!liveStream && <DevicesPanel />}
-        {(!remote || liveStream) && <>
-        <Text style={styles.title}>{liveStream ? 'Internet radio' : (info?.source ?? 'Nothing playing')}</Text>
-        {liveStream ? (
-          <Text style={styles.headline}>{liveStream.name}</Text>
-        ) : info ? (
-          <Text style={styles.headline}>{info.headline}</Text>
-        ) : null}
-        {!liveStream && info ? (
-          <View style={styles.rows}>
-            {info.rows.map((r) => (
-              <View key={r.label} style={styles.row}>
-                <Text style={styles.label}>{r.label}</Text>
-                <Text style={styles.value} numberOfLines={2}>
-                  {r.value}
-                </Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-        {!liveStream && info
-          ? info.notes.map((n) => (
-              <Text key={n} style={styles.note}>
-                {n}
+    <View>
+      <Text style={styles.title}>{liveStream ? 'Internet radio' : (info?.source ?? 'Nothing playing')}</Text>
+      {liveStream ? (
+        <Text style={styles.headline}>{liveStream.name}</Text>
+      ) : info ? (
+        <Text style={styles.headline}>{info.headline}</Text>
+      ) : null}
+      {!liveStream && info ? (
+        <View style={styles.rows}>
+          {info.rows.map((r) => (
+            <View key={r.label} style={styles.row}>
+              <Text style={styles.label}>{r.label}</Text>
+              <Text style={styles.value} numberOfLines={2}>
+                {r.value}
               </Text>
-            ))
-          : null}
-        {jukebox && !offline ? (
-          <Text style={styles.note}>
-            Navidrome’s jukebox is enabled on this server. Synthy plays on this device; the jukebox plays through the server’s
-            speakers and is controlled from Navidrome.
-          </Text>
-        ) : null}
-        </>}
-      </ScrollView>
-    </OverlaySheet>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {!liveStream && info
+        ? info.notes.map((n) => (
+            <Text key={n} style={styles.note}>
+              {n}
+            </Text>
+          ))
+        : null}
+      {jukebox && !offline ? (
+        <Text style={styles.note}>
+          Navidrome’s jukebox is enabled on this server. Synthy plays on this device; the jukebox plays through the server’s
+          speakers and is controlled from Navidrome.
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   sheet: { backgroundColor: PLAYER_COLORS.sheetSolid },
   body: { paddingHorizontal: spacing.margin, paddingTop: spacing.xs, paddingBottom: spacing.xl },
+  disclosure: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  link: { ...typography.rowTitle, flex: 1, color: PLAYER_COLORS.textSecondary },
   title: { ...typography.sectionTitle, color: PLAYER_COLORS.text },
   headline: { ...typography.body, color: PLAYER_COLORS.textSecondary, marginTop: spacing.textPair },
   rows: { marginTop: spacing.lg, borderRadius: radii.lg, backgroundColor: 'rgba(255,255,255,0.05)', paddingHorizontal: spacing.md },

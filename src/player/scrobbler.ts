@@ -144,6 +144,27 @@ export class Scrobbler {
     if (this.s) this.s.sourceFailed = true;
   }
 
+  /** A paused phone may lend its decoder to an unconfirmed move. Finalize
+   * its local history only on handoff. Cancellation resumes the saved session. */
+  holdForMove(): () => void {
+    const held = this.s;
+    this.s = null;
+    return () => {
+      if (held && this.isCurrentAccount(held)) void this.recordHistory(held, 'replaced');
+    };
+  }
+
+  private recordHistory(s: Session, reason: EndReason) {
+    return recordOccurrenceEnd({
+      songId: s.songId,
+      startedAt: s.startedAt,
+      listenedMs: s.clock.listenedMs,
+      durationMs: s.durationMs,
+      reason,
+      sourceFailed: s.sourceFailed,
+    });
+  }
+
   /** Finalizes the current occurrence exactly once: history, then the server path. */
   end(reason: EndReason, positionSec: number): Promise<void> {
     const s = this.s;
@@ -151,14 +172,7 @@ export class Scrobbler {
     this.s = null;
     this.onChange?.();
     const listenedMs = s.clock.listenedMs;
-    const history = recordOccurrenceEnd({
-      songId: s.songId,
-      startedAt: s.startedAt,
-      listenedMs,
-      durationMs: s.durationMs,
-      reason,
-      sourceFailed: s.sourceFailed,
-    });
+    const history = this.recordHistory(s, reason);
     if (!canReportPlayback() || !this.isCurrentAccount(s) || s.path === 'off' || s.startedAt === null || !useSettings.getState().sendPlayReports) return history;
     const delivery = finalDelivery({
       path: s.path === 'report' && s.startingSent ? 'report' : 'outbox',

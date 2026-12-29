@@ -6,18 +6,23 @@ import { memo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { player, usePlayerStore } from '@/player';
+import { sharedPlayback } from '@/player/outputs';
 import { haptics } from '@/ui/haptics';
 import { Icon } from '@/ui/icons';
 
+import { remoteControl, type RemoteTrack } from './deviceUi';
 import { NP, PLAYER_COLORS } from './look';
+import { useLocalTrackGuard } from './useRemoteTrack';
 
 const tap = () => haptics.tap();
 
 function ShuffleButton() {
   const shuffle = usePlayerStore((s) => s.shuffle);
+  const stillLocal = useLocalTrackGuard();
   return (
     <Pressable
       onPress={() => {
+        if (!stillLocal()) return;
         tap();
         player.setShuffle(!shuffle);
       }}
@@ -34,10 +39,12 @@ function ShuffleButton() {
 
 function RepeatButton() {
   const repeat = usePlayerStore((s) => s.repeat);
+  const stillLocal = useLocalTrackGuard();
   const label = repeat === 'off' ? 'Repeat off' : repeat === 'all' ? 'Repeat all' : 'Repeat one';
   return (
     <Pressable
       onPress={() => {
+        if (!stillLocal()) return;
         tap();
         player.cycleRepeat();
       }}
@@ -55,29 +62,35 @@ function RepeatButton() {
   );
 }
 
-function SkipButton({ dir, disabled }: { dir: 'previous' | 'next'; disabled: boolean }) {
+function SkipButton({ dir, disabled, remote }: { dir: 'previous' | 'next'; disabled: boolean; remote?: RemoteTrack | null }) {
+  const stillLocal = useLocalTrackGuard();
   return (
     <Pressable
       onPress={() => {
+        if (disabled || (!remote && !stillLocal())) return;
         tap();
-        if (dir === 'next') player.next();
+        if (remote) void remoteControl(sharedPlayback(), remote.state, dir);
+        else if (dir === 'next') player.next();
         else player.previous();
       }}
       hitSlop={12}
       style={styles.skip}
       disabled={disabled}
+      accessibilityState={{ disabled }}
       accessibilityRole="button"
       accessibilityLabel={dir === 'next' ? 'Next' : 'Previous'}
     >
-      <Icon name={dir} size={NP.skipIcon} color={PLAYER_COLORS.text} filled />
+      <Icon name={dir} size={NP.skipIcon} color={disabled ? PLAYER_COLORS.iconMuted : PLAYER_COLORS.text} filled />
     </Pressable>
   );
 }
 
 function StopRadioButton() {
+  const stillLocal = useLocalTrackGuard();
   return (
     <Pressable
       onPress={() => {
+        if (!stillLocal()) return;
         tap();
         player.stopStream();
       }}
@@ -92,21 +105,22 @@ function StopRadioButton() {
   );
 }
 
-function TransportImpl({ scale = 1 }: { scale?: number }) {
-  const playIntent = usePlayerStore((s) => s.playIntent);
-  const buffering = usePlayerStore((s) => s.buffering);
+function TransportImpl({ scale = 1, remote }: { scale?: number; remote?: RemoteTrack | null }) {
+  const stillLocal = useLocalTrackGuard();
+  const playIntent = usePlayerStore((s) => remote ? remote.state.playing : s.playIntent);
+  const buffering = usePlayerStore((s) => !remote && s.buffering);
   const live = usePlayerStore((s) => s.liveStream != null);
-  const hasCurrent = usePlayerStore((s) => s.current != null || s.liveStream != null);
+  const hasCurrent = usePlayerStore((s) => !!remote || s.current != null || s.liveStream != null);
 
   const play = NP.playSize * scale;
   const playLabel = live ? (playIntent ? 'Pause radio' : 'Play radio') : playIntent ? 'Pause' : 'Play';
 
   return (
     <View style={[styles.row, { height: play }]}>
-      {live ? <View style={styles.side} /> : <ShuffleButton />}
+      {live || remote ? <View style={styles.side} /> : <ShuffleButton />}
 
       <View style={styles.center}>
-        {live ? <View style={styles.skip} /> : <SkipButton dir="previous" disabled={!hasCurrent} />}
+        {live ? <View style={styles.skip} /> : <SkipButton dir="previous" disabled={!hasCurrent} remote={remote} />}
 
         <PlayPauseButton
           size={play}
@@ -116,13 +130,16 @@ function TransportImpl({ scale = 1 }: { scale?: number }) {
           buffering={buffering && playIntent}
           disabled={!hasCurrent}
           accessibilityLabel={playLabel}
-          onPress={() => player.toggle()}
+          onPress={() => {
+            if (remote) void remoteControl(sharedPlayback(), remote.state, 'toggle');
+            else if (stillLocal()) player.toggle();
+          }}
         />
 
-        {live ? <StopRadioButton /> : <SkipButton dir="next" disabled={!hasCurrent} />}
+        {live ? <StopRadioButton /> : <SkipButton dir="next" disabled={remote ? !remote.hasNext : !hasCurrent} remote={remote} />}
       </View>
 
-      {live ? <View style={[styles.side, styles.sideRight]} /> : <RepeatButton />}
+      {live || remote ? <View style={[styles.side, styles.sideRight]} /> : <RepeatButton />}
     </View>
   );
 }

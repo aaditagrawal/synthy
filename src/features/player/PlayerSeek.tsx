@@ -11,13 +11,18 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from '
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 
 import { player, usePlayerStore, useProgressStore } from '@/player';
+import type { Live } from '@/player/devices';
+import { sharedPlayback } from '@/player/outputs';
+import { SeekSlider } from '@/ui/components/SeekSlider';
 import { shouldEmitScrubLabel } from '@/ui/seekModel';
 
 import { notify } from '../actions/notify';
+import { remoteControl } from './deviceUi';
 import { formatClock } from './format';
 import { FONTS, NP, PLAYER_COLORS } from './look';
 import { scrubSecond, seekFraction } from './np-logic';
 import { PlaybackWaitLabel } from './PlaybackWaitLabel';
+import { useLocalTrackGuard, useRemoteClock } from './useRemoteTrack';
 
 /** Wall-clock ms on the UI runtime (gesture callbacks run there at event time, never during render). */
 function nowMs(): number {
@@ -32,6 +37,7 @@ function PlayerSeekImpl() {
   const theme = useColorTheme();
   const durationSec = usePlayerStore((s) => s.durationSec);
   const canSeek = usePlayerStore((s) => s.canSeek);
+  const stillLocal = useLocalTrackGuard();
   const playing = usePlayerStore((s) => s.isPlaying);
   const positionSec = useProgressStore((s) => Math.floor(s.positionSec));
   const [width, setWidth] = useState(0);
@@ -68,6 +74,7 @@ function PlayerSeekImpl() {
   }, [durationSec, playing, frac, dragging, playbackFraction]);
 
   const commit = (f: number) => {
+    if (!stillLocal()) return;
     setPreview(null);
     const d = usePlayerStore.getState().durationSec;
     if (d > 0 && usePlayerStore.getState().canSeek) void player.seekTo(f * d);
@@ -142,6 +149,7 @@ function PlayerSeekImpl() {
           accessibilityValue={{ min: 0, max: Math.round(durationSec), now: Math.round(shownSec), text: `${formatClock(shownSec)} of ${formatClock(durationSec)}` }}
           accessibilityActions={canSeek ? [{ name: 'increment' }, { name: 'decrement' }] : []}
           onAccessibilityAction={(e) => {
+            if (!canSeek || !stillLocal()) return;
             const step = 10;
             if (e.nativeEvent.actionName === 'increment') void player.seekTo(Math.min(durationSec, useProgressStore.getState().positionSec + step));
             if (e.nativeEvent.actionName === 'decrement') void player.seekTo(Math.max(0, useProgressStore.getState().positionSec - step));
@@ -164,7 +172,25 @@ function PlayerSeekImpl() {
 
 export const PlayerSeek = memo(PlayerSeekImpl);
 
+// The shared slider holds a released thumb until the coordinator acknowledges the
+// seek, including when the output is paused. Ticks only render this small subtree.
+export function RemoteSeek({ state }: { state: Live }) {
+  const [position, setPosition] = useState(state.position);
+  useRemoteClock(state, setPosition);
+  return (
+    <SeekSlider
+      positionSec={(state.playing ? position : state.position) / 1000}
+      durationSec={state.duration / 1000}
+      onSeek={seconds => void remoteControl(sharedPlayback(), state, 'seek', seconds)}
+      style={styles.remote}
+      testID="shared-position"
+    />
+  );
+}
+
 const styles = StyleSheet.create({
+  // Match PlayerSeek's 12 pt rail and 14 pt time row, preserving the slider's touch area.
+  remote: { marginTop: -10, marginBottom: -4 },
   touch: { height: NP.sliderHeight, justifyContent: 'center' },
   track: { height: NP.trackHeight, borderRadius: NP.trackHeight, backgroundColor: PLAYER_COLORS.track, overflow: 'hidden' },
   fill: { height: '100%', width: '100%', backgroundColor: PLAYER_COLORS.accentDeep, borderRadius: NP.trackHeight },

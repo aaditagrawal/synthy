@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test';
 
 import { createAnnotationController, type AnnotationEffects } from './annotations';
 import {
+  actionsForPlayer,
   albumActionItems,
   artistActionItems,
   clampRating,
   isPlaylistEditable,
   playlistActionItems,
+  queuedMessage,
   songActionItems,
   type SongActionState,
 } from './items';
@@ -73,6 +75,26 @@ describe('song action items', () => {
 
 describe('collection action items', () => {
   const c = { starred: false, likePending: false, rating: 0, pinned: false, downloading: false, online: true, shareEnabled: true, empty: false };
+  test('a room owned elsewhere disables edits without disabling playlist actions or queue replacement', () => {
+    for (const items of [songActionItems({ ...base, queueIndex: 2 }), albumActionItems({ ...c, hasArtist: false }),
+      artistActionItems(c), playlistActionItems({ ...c, editable: true })]) {
+      expect(actionsForPlayer(items, false)).toBe(items);
+      const remote = actionsForPlayer(items, true);
+      for (const item of remote) {
+        if (['playNext', 'addToQueue', 'removeFromQueue'].includes(item.key)) {
+          expect(item.disabled).toBe(true);
+          expect(item.hint).toBe('Shared queue');
+        } else expect(item).toBe(items.find(i => i.key === item.key)!);
+      }
+    }
+  });
+  test('queue feedback uses only the confirmed count', () => {
+    expect(queuedMessage(0, true)).toBeNull();
+    expect(queuedMessage(0, false)).toBeNull();
+    expect(queuedMessage(Number.NaN, false)).toBeNull();
+    expect(queuedMessage(1, true)).toBe('Playing next');
+    expect(queuedMessage(2, false)).toBe('Added 2 songs to queue');
+  });
   test('album', () => {
     const k = albumActionItems({ ...c, hasArtist: true }).map((i) => i.key);
     expect(k.slice(0, 4)).toEqual(['play', 'shuffle', 'playNext', 'addToQueue']);

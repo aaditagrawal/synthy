@@ -8,7 +8,8 @@ import { Platform } from 'react-native';
 
 import { useNetwork } from '@/downloads/network';
 import { QualitySheet } from '@/features/player/QualitySheet';
-import { player, usePlaybackQualityInfo, useSleepTimer } from '@/player';
+import { player, usePlaybackQualityInfo, usePlayerStore, useSleepTimer } from '@/player';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import { useSettings, type QualityPreset, type ReplayGainMode } from '@/state/settings';
 import { showToast } from '@/state/ui';
 
@@ -67,7 +68,8 @@ function StreamQualityGroup() {
   const known = useNetwork((s) => s.known);
   const quality = usePlaybackQualityInfo();
   const active = activeStreamNetwork({ online, type, metered, known, offlineMode });
-  const nowPlaying = qualityNowLabel(quality);
+  const remote = useDevices(s => s.remote);
+  const nowPlaying = remote ? null : qualityNowLabel(quality);
   const choices = streamQualityChoices(OPUS_SUPPORTED);
 
   return (
@@ -140,6 +142,8 @@ function PlaybackGroup() {
 }
 
 function SoundGroup() {
+  const remote = useDevices(s => s.remote);
+  const version = useDevices(s => s.outputVersion);
   const replayGain = useSettings((s) => s.replayGain);
   // Show the speed the player really uses (it clamps to 0.5x-2x; settings allow a persisted 3x).
   const rate = effectiveRate(useSettings((s) => s.playbackRate));
@@ -157,12 +161,15 @@ function SoundGroup() {
         testID="settings-replay-gain"
       />
       <SettingsSelect<number>
+        key={version}
         icon="speed"
         label="Playback speed"
+        disabled={remote}
+        description={remote ? 'Set on the playing device' : undefined}
         options={rateChoices(rate)}
         value={rate}
         valueLabel={rateLabel(rate)}
-        onChange={(v) => player.setRate(v)}
+        onChange={(v) => { if (canEditQueue(version)) player.setRate(v); }}
         testID="settings-playback-speed"
       />
     </SettingsGroup>
@@ -170,11 +177,15 @@ function SoundGroup() {
 }
 
 function SleepTimerGroup() {
+  const radio = usePlayerStore(s => s.liveStream);
+  const version = useDevices(s => s.outputVersion);
+  const remote = useDevices(s => s.remote) && !radio;
   const timer = useSleepTimer();
   const now = useCountdownNow(timer.endsAt);
   const status = sleepStatus(timer, now);
 
   const choose = (choice: SleepChoice) => {
+    if (radio !== usePlayerStore.getState().liveStream || (!radio && !canEditQueue(version))) return;
     player.setSleepTimer(choice);
     showToast({ kind: 'info', message: sleepToast(choice) });
   };
@@ -185,8 +196,11 @@ function SleepTimerGroup() {
       footer={status === 'off' ? undefined : 'The queue is kept when the timer stops playback.'}
     >
       <SettingsSelect<SleepChoice>
+        key={version}
         icon={status === 'off' ? 'sleep' : 'timer'}
         label="Sleep timer"
+        disabled={remote}
+        description={remote ? 'Set on the playing device' : undefined}
         options={sleepChoices(status)}
         value={sleepSheetValue(timer, now)}
         valueLabel={sleepValueLabel(timer, now)}

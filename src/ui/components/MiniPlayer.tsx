@@ -46,6 +46,8 @@ export interface MiniPlayerProps {
   /** Trailing control (default: Next). `onNext` fires it. */
   onNext?: () => void;
   nextDisabled?: boolean;
+  /** Reserve the space for the active output label on narrow controllers. */
+  hideNext?: boolean;
   trailingIcon?: IconName;
   trailingLabel?: string;
   /** Overrides the composed "Now playing, title, by artist" label of the card. */
@@ -77,6 +79,7 @@ function MiniPlayerImpl({
   playPauseLabel,
   onNext,
   nextDisabled = false,
+  hideNext = false,
   trailingIcon = 'next',
   trailingLabel = 'Next song',
   accessibilityLabel,
@@ -146,7 +149,7 @@ function MiniPlayerImpl({
             iconSize={CONTROL_GLYPH}
             accessibilityLabel={playPauseLabel}
           />
-          <TransportButton
+          {!hideNext && <TransportButton
             icon={trailingIcon}
             accessibilityLabel={trailingLabel}
             onPress={onNext}
@@ -154,7 +157,7 @@ function MiniPlayerImpl({
             size={CONTROL_GLYPH}
             boxSize={metrics.hitSlop}
             filled={trailingIcon === 'next' ? undefined : false}
-          />
+          />}
         </View>
       </View>
       {progress !== null ? (

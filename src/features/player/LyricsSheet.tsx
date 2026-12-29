@@ -43,6 +43,7 @@ import {
   type LyricsDocLike,
 } from './lyricsView';
 import { lyricsPillOffset } from './np-logic';
+import { useLocalTrackGuard } from './useRemoteTrack';
 
 const NO_SEEK_HINT = 'Seeking works once Navidrome has finished converting this song.';
 /** After the user scrolls, auto-scroll waits this long before following the song again. */
@@ -137,6 +138,7 @@ function LyricsBody({ songId, force, onRetry, onPreview, previewOpen, sharedTick
   const themedStyles = useThemedStyles(styles);
   const { docs, loading, error, stale, source, instrumental } = useLyrics(songId, { fallback: true, force });
   const canSeek = usePlayerStore((s) => s.canSeek);
+  const stillLocal = useLocalTrackGuard();
   const insets = useSafeAreaInsets();
   const offline = useIsOffline();
   const fromLrclib = source === 'lrclib';
@@ -217,7 +219,7 @@ function LyricsBody({ songId, force, onRetry, onPreview, previewOpen, sharedTick
       setSelection(next);
       return;
     }
-    if (!synced) return;
+    if (!synced || !stillLocal()) return;
     const t = lineTimeMs(main, i);
     if (t == null) return;
     if (!canSeek) {

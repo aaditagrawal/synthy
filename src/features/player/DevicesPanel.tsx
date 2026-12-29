@@ -1,141 +1,228 @@
-import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+// The device sheet only chooses outputs. Transport and scrubbing stay in Now Playing.
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import { player } from '@/player';
-import { outputLabel, outputName, type Live } from '@/player/devices';
+import { player, usePlayerStore } from '@/player';
+import type { Device, Live } from '@/player/devices';
 import { sharedPlayback, useDevices } from '@/player/outputs';
 import { useSession } from '@/state/session';
 import { useSettings } from '@/state/settings';
+import { Equalizer } from '@/ui/components/Equalizer';
 import { Icon } from '@/ui/icons';
+import { colors, radii, spacing } from '@/ui/tokens';
+import { typography } from '@/ui/typography';
+
+import { choices, chooseDevice, deviceIcon, deviceName, deviceOrder, deviceRowLayout, deviceStatus, outputStatus, playingSeparately, type Choice } from './deviceUi';
+import { DeviceVolume } from './DeviceVolume';
 import { FONTS, PLAYER_COLORS as c } from './look';
 
-function Action({ name, press, primary, label }: { name: string; press(): void; primary?: boolean; label?: string }) {
+type ButtonProps = {
+  text: string;
+  label?: string;
+  onPress(): void;
+  primary?: boolean;
+  quiet?: boolean;
+  action?: boolean;
+};
+
+function Button({ text, label, onPress, primary, quiet, action }: ButtonProps) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label ?? name} onPress={press}
+    <Pressable accessibilityRole="button" accessibilityLabel={label ?? text} onPress={onPress}
       style={({ pressed }) => [styles.button, primary && styles.primary, pressed && styles.pressed]}>
-      <Text style={[styles.label, primary && styles.dark]}>{name}</Text>
+      <Text style={[styles.buttonText, primary && styles.dark, quiet && styles.quiet, action && styles.action]}>{text}</Text>
     </Pressable>
   );
 }
 
-function clock(ms: number) {
-  return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
-}
+type RowProps = { state: Live; item: Device; choose(op: Choice, id: string): void };
 
-function Transport({ state }: { state: Live }) {
-  const [progress, setProgress] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setProgress(sharedPlayback()?.position() ?? 0), 500);
-    return () => clearInterval(timer);
-  }, []);
-  const seek = (by: number) => {
-    void sharedPlayback()?.command('seek', { position: Math.max(0, Math.min(progress + by, (state.duration || Infinity) - 1)) });
-  };
-  return (
-    <View style={styles.box}>
-      <Text style={styles.track} numberOfLines={2}>{state.title || 'Loading track…'}</Text>
-      {!!state.artist && <Text style={styles.caption} numberOfLines={1}>{state.artist}</Text>}
-      <Text style={styles.output}>{outputLabel(state)}</Text>
-      <View style={styles.row}>
-        <Action name="Previous" press={() => void sharedPlayback()?.command('previous')} />
-        <Action primary name={state.playing ? 'Pause' : 'Play'} press={() => void sharedPlayback()?.command(state.playing ? 'pause' : 'play')} />
-        <Action name="Next" press={() => void sharedPlayback()?.command('next')} />
+function DeviceRow({ state, item, choose }: RowProps) {
+  const { width, fontScale } = useWindowDimensions();
+  const name = deviceName(state, item.id);
+  const active = state.outputs.includes(item.id);
+  const pending = !!state.move && item.id === state.target;
+  const localIntent = usePlayerStore(s => item.id === state.me && !s.liveStream && s.playIntent);
+  const independent = playingSeparately(state, localIntent);
+  const actions = independent ? [] : choices(state, item.id);
+  const move = actions.includes('move');
+  const level = active && item.volume >= 0;
+  const status = independent ? 'Playing separately' : deviceStatus(state, item);
+  const { stacked, wrap, rowHeight } = deviceRowLayout(width, fontScale);
+  const info = (
+    <>
+      <View style={styles.icon}>
+        <Icon name={deviceIcon(item.app)} size={22} color={active ? c.accent : c.iconSoft} />
       </View>
-      <View style={styles.row}>
-        <Action name="−15s" press={() => seek(-15000)} />
-        <Text style={styles.time}>{clock(progress)} / {clock(state.duration)}</Text>
-        <Action name="+15s" press={() => seek(15000)} />
+      <View style={styles.name}>
+        <Text style={styles.deviceName} numberOfLines={wrap ? 2 : 1} ellipsizeMode={wrap ? 'tail' : 'middle'}>{name}</Text>
+        <View style={styles.detail}>
+          {active && (state.playing
+            ? <Equalizer playing bars={4} height={11} barWidth={2} gap={2} color={c.accent} />
+            : <Icon name="pause" size={12} color={c.accent} />)}
+          <Text style={[styles.subtitle, active && styles.selected]} numberOfLines={1}>{status}</Text>
+        </View>
       </View>
-    </View>
+    </>
   );
-}
-
-export function DevicesPanel() {
-  const account = useSession(s => s.account?.username);
-  const { live: state, enabled, notice } = useDevices();
-  const offline = useSettings(s => s.offlineMode);
+  const showControls = level || actions.includes('solo') || (independent && stacked);
+  const pauseHere = independent && (
+    <Button action text="Pause here" label="Pause here, local music only" onPress={() => player.pauseIndependent(state)} />
+  );
   return (
-    <View style={styles.panel}>
-      <Text style={styles.title}>Devices</Text>
-      {!!state?.owner && <Transport state={state} />}
-      {!!notice && <Text accessibilityLiveRegion="polite" style={styles.message}>{notice}</Text>}
-      {offline ? <Text style={styles.caption}>Turn off Offline mode to connect a device.</Text> : !enabled ? (
-        <>
-          <Text style={styles.caption}>Move your queue between players signed in as {account} on this server. Only this account sees your device.</Text>
-          <View style={styles.row}><Action primary name="Enable on this device" press={() => player.setDevices(true)} /></View>
-        </>
-      ) : (
-        <>
-          {state && !state.owner && (
-            <>
-              <Text style={styles.caption}>Start music on a connected player or share the current queue.</Text>
-              <View style={styles.row}><Action primary name="Share this queue" press={() => void sharedPlayback()?.share()} /></View>
-            </>
-          )}
-          {!!state?.move && <View style={styles.row}><Action name="Cancel connection" press={() => void sharedPlayback()?.command('cancel')} /></View>}
-          {!!state && <Text style={styles.heading}>{state.owner ? 'Move playback' : 'Available devices'}</Text>}
-          {state?.devices.map(item => {
-            const current = state.outputs.includes(item.id);
-            const pending = item.id === state.target;
-            const name = item.id === state.me ? 'This device' : outputName(state, item.id);
-            const detail = pending ? 'Connecting…' : current ? state.outputs.length > 1 ? 'Play here only' : state.playing ? 'Playing here' : 'Paused here' : item.app;
-            return (
-              <View key={item.id}>
-              <View style={styles.row}>
-                <Pressable accessibilityRole="button" accessibilityLabel={name + ', ' + detail}
-                  disabled={!state.owner || pending || (current && state.outputs.length === 1)}
-                  onPress={() => void sharedPlayback()?.command('move', { target: item.id })}
-                  style={({ pressed }) => [styles.device, pressed && styles.pressed]}>
-                  <Icon name="speaker" size={21} color={current ? c.accent : c.iconSoft} />
-                  <View style={styles.name}>
-                    <Text style={[styles.label, current && styles.lit]} numberOfLines={1}>{name}</Text>
-                    <Text style={styles.caption}>{detail}</Text>
-                  </View>
-                </Pressable>
-                {!!state.owner && !pending && (!current || state.outputs.length > 1) && (
-                  <View style={styles.join}>
-                    <Action name={current ? '−' : '+'} label={(current ? 'Remove ' : 'Play together with ') + name}
-                      press={() => void sharedPlayback()?.command(current ? 'leave' : 'join', { target: item.id })} />
-                  </View>
-                )}
-              </View>
-              {current && item.volume >= 0 && <View style={styles.row}>
-                <Action name="Quieter" label={'Lower volume on ' + name} press={() => void sharedPlayback()?.command('volume', { target: item.id, volume: Math.max(0, item.volume - 5) })} />
-                <Text style={styles.time}>{item.volume}%</Text>
-                <Action name="Louder" label={'Raise volume on ' + name} press={() => void sharedPlayback()?.command('volume', { target: item.id, volume: Math.min(100, item.volume + 5) })} />
-              </View>}
-              </View>
-            );
-          })}
-          <Text style={styles.caption}>{(state?.devices.length ?? 0) < 2
-            ? 'Enable Devices on another player signed in to this account.'
-            : 'Tap a device to move playback. Use + to play together (experimental).'}</Text>
-          {state && state.owner === state.me && <View style={styles.row}><Action name="Stop sharing" press={() => void sharedPlayback()?.command('end')} /></View>}
-          <View style={styles.row}><Action name="Disable on this device" press={() => player.setDevices(false)} /></View>
-        </>
+    <View style={[styles.device, { minHeight: rowHeight }]}>
+      <View style={styles.row}>
+        {move ? (
+          <Pressable onPress={() => choose('move', item.id)} accessibilityRole="button"
+            accessibilityLabel={'Move playback to ' + name}
+            accessibilityHint="Plays on this device alone"
+            style={({ pressed }) => [styles.target, pressed && styles.pressed]}>
+            {info}
+          </Pressable>
+        ) : (
+          <View style={styles.target} accessible accessibilityLabel={name + ', ' + status}
+            accessibilityState={{ selected: active, busy: pending }}>
+            {info}
+          </View>
+        )}
+        {!stacked && pauseHere}
+        {actions.includes('join') && <Button action text="Add" label={'Add ' + name + ' to group'} onPress={() => choose('join', item.id)} />}
+        {actions.includes('leave') && <Button action text="Remove" label={'Remove ' + name + ' from group'} onPress={() => choose('leave', item.id)} />}
+        {actions.includes('cancel') && <Button action text="Cancel" label={'Cancel connection to ' + name} onPress={() => choose('cancel', item.id)} />}
+      </View>
+      {showControls && (
+        <View style={[styles.controls, stacked && styles.stacked]}>
+          {stacked && pauseHere}
+          {level && <DeviceVolume key={state.epoch} state={state} item={item} />}
+          {actions.includes('solo') && <Button quiet text="Play only here" label={'Play only on ' + name} onPress={() => choose('solo', item.id)} />}
+        </View>
       )}
     </View>
   );
 }
 
+type PanelProps = { onClose(): void; settings: boolean; onSettings(): void };
+
+function ConnectedDevices({ state, onClose, settings, onSettings }: PanelProps & { state: Live }) {
+  const current = usePlayerStore(s => !!s.current);
+  const [order, setOrder] = useState(() => deviceOrder(state));
+  const ids = deviceOrder(state, order);
+  if (ids.length > order.length) setOrder(ids);
+  const byId = new Map(state.devices.map(item => [item.id, item]));
+  const sending = useRef<Promise<boolean> | null>(null);
+  const destination = useRef<string | null>(null);
+
+  useEffect(() => () => { sending.current = null; }, []);
+
+  // Stay on the list for group edits. A confirmed handoff returns to the same player.
+  useEffect(() => {
+    if (!destination.current || state.move || sending.current) return;
+    if (state.outputs.length === 1 && state.outputs[0] === destination.current) onClose();
+    destination.current = null;
+  }, [state, onClose]);
+
+  const choose = async (op: Choice, id: string) => {
+    if (sending.current && op !== 'cancel') return;
+    const client = sharedPlayback();
+    const task = chooseDevice(client, state, op, id);
+    if (!task || !client) return;
+    sending.current = task;
+    destination.current = null;
+    try {
+      if (!await task || sending.current !== task || client !== sharedPlayback() || (op !== 'move' && op !== 'solo')) return;
+      const live = client.live;
+      if (live?.outputs.length === 1 && live.outputs[0] === id) onClose();
+      else if (live?.target === id) destination.current = id;
+    } finally {
+      if (sending.current === task) sending.current = null;
+    }
+  };
+  return (
+    <>
+      {!state.owner ? (
+        <View style={styles.setup}>
+          <Text style={styles.caption}>Start music on a device signed in to this account.</Text>
+          {current && <Button primary text="Share this queue" onPress={() => void sharedPlayback()?.share()} />}
+        </View>
+      ) : (
+        <Text style={styles.summary} numberOfLines={1} ellipsizeMode="middle" accessibilityLiveRegion="polite">
+          {outputStatus(state)}
+        </Text>
+      )}
+      {ids.map(id => {
+        const item = byId.get(id);
+        return item && <DeviceRow key={id} item={item} state={state} choose={choose} />;
+      })}
+      {state.devices.length < 2 && <Text style={styles.hint}>Enable Devices on another player signed in to this account.</Text>}
+      <Pressable accessibilityRole="button" accessibilityLabel="Device settings" accessibilityState={{ expanded: settings }}
+        onPress={onSettings} style={({ pressed }) => [styles.disclosure, pressed && styles.pressed]}>
+        <Icon name="settings" size={17} color={c.iconSoft} />
+        <Text style={styles.link}>Device settings</Text>
+        <Icon name={settings ? 'chevronUp' : 'chevronDown'} size={16} color={c.iconSoft} />
+      </Pressable>
+      {settings && (
+        <View style={styles.settings}>
+          {state.owner === state.me && (
+            <Button text="Stop sharing" onPress={() => void sharedPlayback()?.command('end')} />
+          )}
+          <Button text="Disable on this device" onPress={() => player.setDevices(false)} />
+        </View>
+      )}
+    </>
+  );
+}
+
+export function DevicesPanel({ onClose, settings, onSettings }: PanelProps) {
+  const account = useSession(s => s.account?.username);
+  const { live: state, enabled, notice } = useDevices();
+  const offline = useSettings(s => s.offlineMode);
+  return (
+    <View>
+      <View style={styles.row}>
+        <Text style={styles.title} accessibilityRole="header">Devices</Text>
+        <Button text="Done" onPress={onClose} />
+      </View>
+      {offline ? <Text style={styles.caption}>Turn off Offline mode to connect a device.</Text> : !enabled ? (
+        <View style={styles.setup}>
+          <Text style={styles.caption}>Move music between players signed in as {account} or play on several at once.</Text>
+          <Button primary text="Enable on this device" onPress={() => player.setDevices(true)} />
+        </View>
+      ) : state ? (
+        <ConnectedDevices key={state.me} state={state} onClose={onClose} settings={settings} onSettings={onSettings} />
+      ) : (
+        <Button text="Cancel" onPress={() => player.setDevices(false)} />
+      )}
+      {!!notice && !state?.move && <Text accessibilityLiveRegion="polite" style={styles.message}>{notice}</Text>}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  panel: { marginBottom: 22, gap: 12 },
-  title: { fontSize: 23, fontFamily: FONTS.medium, color: c.text },
-  heading: { fontSize: 15, fontFamily: FONTS.medium, color: c.textSecondary, marginTop: 8 },
-  track: { fontSize: 18, fontFamily: FONTS.medium, color: c.text },
-  output: { fontSize: 14, fontFamily: FONTS.medium, color: c.accent, marginBottom: 5 },
-  box: { padding: 14, backgroundColor: 'rgba(255,255,255,.06)', borderRadius: 18, gap: 9 },
-  row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  device: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 52, gap: 16, paddingHorizontal: 5 },
-  join: { width: 46, flexDirection: 'row' },
-  name: { flex: 1, gap: 2 },
-  button: { flex: 1, minHeight: 46, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: 'rgba(255,255,255,.09)' },
-  primary: { backgroundColor: c.accent },
-  pressed: { opacity: .62 },
-  label: { fontFamily: FONTS.medium, fontSize: 15, color: c.text },
-  time: { color: c.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
-  lit: { color: c.accent },
-  dark: { color: '#1b1320' },
-  caption: { fontSize: 14, lineHeight: 20, fontFamily: FONTS.regular, color: c.textSecondary },
-  message: { color: c.accent, fontSize: 15, lineHeight: 21 },
+  title: { flex: 1, fontFamily: FONTS.semibold, fontSize: 22, color: c.text },
+  setup: { gap: spacing.lg, paddingVertical: spacing.sm },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  device: { justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairline },
+  target: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 52 },
+  name: { flex: 1, minWidth: 0, gap: spacing.xxs },
+  deviceName: { ...typography.sheetTitle },
+  detail: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  subtitle: { ...typography.rowSubtitle, flexShrink: 1 },
+  selected: { color: c.accent },
+  icon: { width: 24, alignItems: 'center' },
+  controls: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, justifyContent: 'flex-end', minHeight: 48 },
+  stacked: { flexDirection: 'column', alignItems: 'stretch', height: 96, gap: 0 },
+  button: { minHeight: 48, minWidth: 52, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4 },
+  buttonText: { ...typography.rowTitleLarge, color: c.accent },
+  action: { ...typography.rowTitle, color: c.accent, paddingVertical: 5, paddingHorizontal: 10,
+    borderRadius: radii.sm, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.085)' },
+  primary: { backgroundColor: c.accent, borderRadius: radii.pill, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  quiet: { ...typography.rowTitle, color: c.textSecondary },
+  dark: { color: colors.bg },
+  caption: { ...typography.caption, color: c.textSecondary, lineHeight: 19, paddingBottom: spacing.xs },
+  summary: { ...typography.rowTitle, color: c.textSecondary, paddingBottom: spacing.xs },
+  hint: { ...typography.caption, color: c.textSecondary, lineHeight: 19, paddingVertical: spacing.md },
+  message: { ...typography.body, color: c.accent, paddingVertical: spacing.sm },
+  pressed: { opacity: 0.6 },
+  disclosure: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  link: { ...typography.rowTitle, flex: 1, color: c.textSecondary },
+  settings: { paddingBottom: spacing.sm },
 });

@@ -20,6 +20,8 @@ const MORE_ICON = 22;
 
 export interface QueueRowProps {
   song: SongRow | undefined;
+  /** A controller can know the queue order before the song is indexed on this phone. */
+  fallbackTitle?: string;
   /** Queue occurrence index (passed back to callbacks). */
   index: number;
   recyclingKey: string;
@@ -41,6 +43,7 @@ export interface QueueRowProps {
 
 function QueueRowImpl({
   song,
+  fallbackTitle,
   index,
   recyclingKey,
   current,
@@ -55,7 +58,7 @@ function QueueRowImpl({
   accessibilityHint,
 }: QueueRowProps) {
   const themedStyles = useThemedStyles(styles);
-  const title = song?.title;
+  const title = song?.title || fallbackTitle;
   const sub = subtitle ?? song?.displayArtist ?? song?.artist;
   return (
     <Pressable

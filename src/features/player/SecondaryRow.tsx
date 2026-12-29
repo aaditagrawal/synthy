@@ -155,7 +155,7 @@ function BookmarkButton({ songId }: { songId: string }) {
   );
 }
 
-function HeartButton({ songId, knownStarred }: { songId: string; knownStarred: boolean }) {
+export function HeartButton({ songId, knownStarred, centered }: { songId: string; knownStarred: boolean; centered?: boolean }) {
   const themedStyles = useThemedStyles(styles);
   const liked = useLiked('song', songId, knownStarred);
   const pending = useLikePending('song', songId);
@@ -167,7 +167,7 @@ function HeartButton({ songId, knownStarred }: { songId: string; knownStarred: b
       }}
       disabled={pending}
       hitSlop={SIDE_SLOP}
-      style={[themedStyles.icon, themedStyles.iconRight]}
+      style={[themedStyles.icon, centered ? themedStyles.headerIcon : themedStyles.iconRight]}
       accessibilityRole="button"
       accessibilityLabel={liked ? 'Unlike' : 'Like'}
       accessibilityState={{ selected: liked, busy: pending }}
@@ -221,6 +221,7 @@ const styles = StyleSheet.create({
   // The speaker's ink starts 4 pt into its 20 pt glyph; pull it onto the inset like the shuffle glyph above it.
   iconLeft: { alignItems: 'flex-start', marginLeft: -SPEAKER_INK },
   iconRight: { alignItems: 'flex-end' },
+  headerIcon: { width: 48, height: 48 },
   sleep: { height: 44, minWidth: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
   sleepText: { fontFamily: FONTS.medium, fontSize: 11, color: PLAYER_COLORS.accent, fontVariant: ['tabular-nums'] },
   lyrics: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 44, paddingHorizontal: 4 },

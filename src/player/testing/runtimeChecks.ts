@@ -8,6 +8,7 @@ import type { AudioPlaylistStatus, AudioStatus, AudioSource, AudioMetadata } fro
 import { DEFAULT_SETTINGS, qualityFor, streamPresetFor, type Settings } from '../../state/settingsModel';
 import { serializePlayback } from '../persist';
 import { createQueue, createIdGen } from '../queue';
+import type { Live } from '../devices';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -24,10 +25,14 @@ const account = (id: string): Account => ({
 const song = (id: string): Song => ({ id, title: id, artist: 'Artist', album: 'Album', suffix: 'flac', bitRate: 900, duration: 100, coverArt: `cover-${id}` });
 let metadataWait: Promise<void> | null = null;
 const missingLocal = new Set<string>();
+const localSongs = new Map<string, Song>();
+const remoteSongs = new Map<string, Song | Error>();
 const remoteWaits = new Map<string, Promise<void>>();
 const songRequests = new Map<string, number>();
+const songTimeouts = new Map<string, number>();
 let readyWait: Promise<void> = Promise.resolve();
 let historyWait: Promise<void> = Promise.resolve();
+const recordedListens: string[] = [];
 let similar: (id: string, signal?: AbortSignal) => Promise<Song[]> = async () => [];
 let remote: () => Promise<PlayQueueByIndex | null> = async () => null;
 let savedQueueWait: Promise<void> = Promise.resolve();
@@ -57,6 +62,8 @@ mock.module('../../downloads/mediaVerification', () => ({
   verifyStreamEndpoint: async () => directVerified,
 }));
 mock.module('../../api/transport', () => ({ guardedFetch: async () => new Response(null, { status: 206 }) }));
+let deviceRequest: (url: string, init: RequestInit) => Promise<Response> = async () => { throw Error('Unexpected device request'); };
+mock.module('../../api/platformFetch', () => ({ platformFetch: (url: string, init: RequestInit) => deviceRequest(url, init) }));
 const carNotices: { message: string; fatal: boolean }[] = [];
 const prefetches: string[][] = [];
 const cachedStreams = new Set<string>();
@@ -72,14 +79,18 @@ mock.module('../../artwork/runtime', () => ({ useArtworkStore: artworkState, cac
 let stageWait: Promise<void> | null = null;
 const stageWaits = new Map<string, Promise<void>>();
 const stageAttempts: string[] = [];
+const stagedUrls = new Map<string, string>();
 const likes: string[] = [];
 function makeClient(a: Account) {
   return {
     account: a, clientName: 'beatly', has: () => true,
-    getSong: async (id: string) => {
+    getSong: async (id: string, init?: { timeoutMs?: number }) => {
       songRequests.set(id, (songRequests.get(id) ?? 0) + 1);
+      if (init?.timeoutMs) songTimeouts.set(id, init.timeoutMs);
       await remoteWaits.get(id);
-      return song(id);
+      const result = remoteSongs.get(id);
+      if (result instanceof Error) throw result;
+      return result ?? song(id);
     },
     getLyricsBySongId: async () => { lyricsCalls++; return lyricsWait ?? [{ lang: 'en', synced: false, line: [{ value: a.id }] }]; },
     getLyrics: async () => '',
@@ -115,6 +126,8 @@ const queueSaves: { accountId: string; ids: string[]; index: number; positionMs:
 const subscribeSession = session.subscribe;
 mock.module('../../state/session', () => ({
   getAccount: () => session.getState().account,
+  hydrateSession: async () => {},
+  getClient: () => session.getState().client,
   getClientOrNull: () => session.getState().client,
   useSession: { ...session, subscribe: (...args: Parameters<typeof subscribeSession>) => {
     sessionSubscriptions++; return subscribeSession(...args);
@@ -128,6 +141,7 @@ mock.module('../../state/storage', () => ({ kv: {
 } }));
 mock.module('react-native', () => ({
   Platform: { OS: 'android' },
+  Alert: {}, Share: {},
   AppState: { addEventListener: (_name: string, fn: (state: string) => void) => {
     appSubscriptions++; backgroundListener = fn; return { remove() {} };
   } },
@@ -139,15 +153,18 @@ mock.module('../../db/core', () => ({
 }));
 mock.module('../../downloads/network', () => ({
   useNetwork: network,
+  readNetworkNow: async () => {},
   isOfflineNow: () => settings.getState().offlineMode || !network.getState().online,
 }));
 mock.module('../../downloads/manager', () => ({ useDownloadsStore: create(() => ({ accountId: null, entries: {} })), downloads: {
+  init: async () => {},
   localFileFor: (id: string) => localFiles.get(id) ?? null, localArtFor: (id: string) => localArt.get(id) ?? null,
 } }));
 mock.module('../mediaCache', () => ({
   peekMedia: (key: string) => staged.get(key),
-  cacheMedia: async (key: string) => {
+  cacheMedia: async (key: string, url: string) => {
     stageAttempts.push(key);
+    stagedUrls.set(key, url);
     await stageWaits.get(key);
     if (stageWait) await stageWait;
     const uri = `file:///private-cache/${encodeURIComponent(key)}`;
@@ -159,7 +176,10 @@ mock.module('../../db/repo/lyrics', () => ({ getLyricsCache: async (id: string) 
 mock.module('../../db/repo/annotations', () => ({
   setStarredLocal: async (_kind: string, id: string) => { persistedLikes.push(id); }, bumpPlay: async () => {},
 }));
-mock.module('../../db/repo/history', () => ({ recordListen: async () => historyWait, listenEvents: async () => [] }));
+mock.module('../../db/repo/history', () => ({
+  recordListen: async ({ songId }: { songId: string }) => { recordedListens.push(songId); await historyWait; },
+  listenEvents: async () => [],
+}));
 mock.module('../../db/repo/outbox', () => ({
   clearOutbox: async () => {}, deleteOutbox: async () => { if (flushOutbox) outbox.length = 0; },
   dueOutbox: async () => flushOutbox ? outbox.map(x => ({ ...x, attempts: 0, payload: { songId: 'offline-song', time: 1 } })) : [],
@@ -169,6 +189,8 @@ mock.module('../../db/repo/outbox', () => ({
 
 class FakePlaylist {
   currentIndex = 0;
+  currentTime = 0;
+  isLoaded = true;
   sources: AudioSource[] = [];
   volume = 1;
   playbackRate = 1;
@@ -248,7 +270,7 @@ mock.module('../../db/repo/songs', () => ({
   getSongsMap: async (ids: string[]) => {
     const wait = metadataWait;
     if (wait) await wait;
-    return new Map(ids.filter(id => !missingLocal.has(id)).map((id) => [id, rowFromSong(song(id))!]));
+    return new Map(ids.filter(id => !missingLocal.has(id)).map((id) => [id, rowFromSong(localSongs.get(id) ?? song(id))!]));
   },
   getSong: async () => null, allSongsForMix: async () => catalogRows,
   listSongIds: async ({ albumId, artistId, downloadedOnly, limit }: {
@@ -825,13 +847,99 @@ currentPl.emit({ error: { message: 'cached file failed again' } });
 assert.equal(state.getState().current?.id, 'direct-original');
 assert.equal(state.getState().playIntent, false);
 assert.match(state.getState().error ?? '', /Press Play to retry/);
+player.play(); await settle();
+assert.equal(state.getState().error, null, 'a successful source retry retires the old error without changing songs');
+assert.equal(state.getState().current?.id, 'direct-original');
 settings.setState({ streamQualityWifi: 'mp3_128' });
 await player.playSongs(['direct-transcode']); await player.seekTo(37); await delay(280); await settle();
 nativeSource = playlists.at(-1)!.sources[playlists.at(-1)!.currentIndex] as { uri: string };
 assert.equal(new URL(nativeSource.uri).searchParams.get('timeOffset'), '37');
 assert.equal(progress.getState().positionSec, 37);
 assert.deepEqual(playlists.at(-1)!.carTimeline, { offset: 37000, duration: 100000, canSeek: true });
-settings.setState({ streamQualityWifi: 'original' });
+
+phase = 'stock Navidrome seeks with incomplete format metadata';
+const partialSong = (id: string): Song => ({ ...song(id), duration: 40, suffix: undefined, bitRate: 96 });
+const selectedUri = () => (currentPl.sources[currentPl.currentIndex] as { uri: string }).uri;
+settings.setState({ streamQualityWifi: 'opus128' });
+for (const id of ['partial-opus', 'partial-next', 'partial-failed', 'partial-flac']) localSongs.set(id, partialSong(id));
+remoteSongs.set('partial-opus', { ...partialSong('partial-opus'), suffix: 'OPUS' });
+await player.playSongs(['partial-opus', 'partial-next']); await settle();
+currentPl = playlists.at(-1)!;
+assert.equal(songRequests.has('partial-opus'), false, 'starting at zero needs no format probe');
+assert.equal(new URL(selectedUri()).searchParams.get('format'), 'opus');
+await player.seekTo(13); await delay(100);
+assert.equal(songRequests.get('partial-opus'), 1);
+assert.equal(songTimeouts.get('partial-opus'), 1_500);
+assert.equal(songRequests.has('partial-next'), false, 'only the selected row needs its suffix refreshed');
+assert.equal(new URL(selectedUri()).searchParams.get('format'), 'raw');
+assert.equal(new URL(selectedUri()).searchParams.has('timeOffset'), false);
+currentPl.emit({ duration: 40 }); await settle();
+assert.equal(currentPl.seekTargets.at(-1), 13);
+assert.equal(state.getState().durationSec, 40);
+assert.deepEqual(currentPl.carTimeline, { offset: 0, duration: 40000, canSeek: true });
+
+async function resumePartial(id: string, positionSec = 13) {
+  player.acceptRemoteQueue({ songIds: [id], index: 0, positionSec, changedBy: '', changedAt: '' });
+  player.play(); await settle(); await settle();
+}
+localSongs.set('partial-high', partialSong('partial-high'));
+remoteSongs.set('partial-high', { ...partialSong('partial-high'), suffix: 'opus', bitRate: 192 });
+for (const id of ['partial-flac', 'partial-high']) {
+  await resumePartial(id);
+  assert.equal(songRequests.get(id), 1);
+  assert.equal(new URL(selectedUri()).searchParams.get('timeOffset'), '13', 'confirmed transcodes keep server-side seeking');
+  assert.equal(new URL(selectedUri()).searchParams.get('format'), 'opus');
+}
+
+settings.setState({ streamQualityWifi: 'mp3_128' });
+remoteSongs.set('partial-failed', Error('getSong unavailable'));
+await resumePartial('partial-failed', 13.25);
+const partialKey = `${session.getState().account.id}:song:partial-failed:mp3:128`;
+assert.equal(songRequests.get('partial-failed'), 1);
+assert.match(selectedUri(), /^file:/, 'a verified endpoint can still ignore timeOffset');
+const stagedRequest = new URL(stagedUrls.get(partialKey)!).searchParams;
+assert.equal(stagedRequest.get('format'), 'mp3');
+assert.equal(stagedRequest.get('maxBitRate'), '128');
+assert.equal(stagedRequest.has('timeOffset'), false);
+assert.equal(currentPl.playing, false, 'do not play from zero while waiting for the native seek');
+currentPl.emit({ duration: 40 }); await settle();
+assert.equal(currentPl.seekTargets.at(-1), 13.25);
+assert.equal(state.getState().durationSec, 40);
+assert.equal(currentPl.playing, true);
+await player.seekTo(21.5);
+assert.equal(currentPl.seekTargets.at(-1), 21.5);
+const partialSession = state.getState().queue[0].occurrenceId;
+
+missingLocal.add('missing-row');
+remoteSongs.set('missing-row', Error('no metadata'));
+await resumePartial('missing-row', 9.5);
+assert.match(selectedUri(), /^file:/, 'even a missing local row must not imply a server offset');
+currentPl.emit({ duration: 40 }); await settle();
+assert.equal(currentPl.seekTargets.at(-1), 9.5);
+assert.equal(state.getState().durationSec, 40);
+
+await player.resumeQueueSession(partialSession);
+assert.equal(state.getState().playIntent, false);
+player.play(); await settle(); await settle();
+assert.equal(selectedUri(), staged.get(partialKey));
+assert.equal(songRequests.get('partial-failed'), 1, 'the saved session can use its already staged file');
+assert.equal(stageAttempts.filter(key => key === partialKey).length, 1);
+currentPl.emit({ duration: 40 }); await settle();
+assert.equal(currentPl.seekTargets.at(-1), 21.5);
+
+cachedStreams.add('partial-cached');
+localFiles.set('partial-download', 'file:///downloads/partial-download.mp3');
+for (const id of ['partial-cached', 'partial-download', 'partial-original']) {
+  if (id === 'partial-original') settings.setState({ streamQualityWifi: 'original' });
+  localSongs.set(id, partialSong(id));
+  await resumePartial(id, 7.25);
+  assert.equal(songRequests.has(id), false);
+  assert.equal(stageAttempts.some(key => key.includes(`:song:${id}:`)), false);
+  currentPl.emit({ duration: 40 }); await settle();
+  assert.equal(currentPl.seekTargets.at(-1), 7.25);
+}
+cachedStreams.delete('partial-cached');
+localFiles.delete('partial-download');
 
 // R3: a remote neighbour never blocks selected audio or later work on the native queue.
 const slowRow = deferred<void>();
@@ -1127,6 +1235,391 @@ assert.equal(carNotices.at(-1)?.fatal, true, 'the car shows a lasting error afte
 network.setState({ online: true, type: 'wifi', metered: false }); await settle();
 settings.setState({ syncPlayQueue: false });
 player.clearQueue();
+phase = 'shared playback and native media controls';
+// Run the real controller and Devices client against an in-memory coordinator.
+const phone = 'phone0001', desk = 'desk0002';
+const fixture = { ...session.getState().account, baseUrl: 'https://music.invalid' };
+session.setState({ account: fixture, client: makeClient(fixture) });
+await player.init();
+const sharedIds = ['group-a', 'group-b'];
+let sharedState: Live = {
+  me: phone, owner: phone, outputs: [phone, desk], devices: [], epoch: 1, seq: 1, rev: 1,
+  queue: sharedIds.join(','), index: 0, title: sharedIds[0], artist: 'Artist', playId: 'first',
+  action: 'share', playing: true, rate: 1, repeat: 'off', at: Date.now(), position: 0, duration: 100_000,
+  target: '', move: '', joining: false, start: 0, deadline: 0, problem: '',
+};
+const deviceOps: string[] = [];
+const deviceBodies: URLSearchParams[] = [];
+const heldReady = deferred<void>();
+const partialConfirmed = deferred<URLSearchParams>();
+let rejectDeviceOp = '';
+deviceRequest = async (url, init) => {
+  if (url.endsWith('/capabilities')) return Response.json({ protocol: 'navidrome-devices', version: 1, origin: fixture.baseUrl, features: ['move'] });
+  if (url.endsWith('/session')) return Response.json({ ...sharedState, at: Date.now(), key: 'fixture' });
+  const fields = new URLSearchParams(String(init.body));
+  const op = fields.get('op')!;
+  if (op === 'watch') return new Promise<Response>(() => {});
+  deviceBodies.push(fields);
+  if (op === 'ready' && fields.get('move') === 'unconfirmed') {
+    const oldReply = { ...sharedState, at: Date.now(), start: Date.now() + 100 };
+    await heldReady.promise;
+    return Response.json(oldReply);
+  }
+  if (op === 'ready' && fields.get('move') === 'accepted') {
+    sharedState = { ...sharedState, outputs: [desk, phone], move: '', target: '', rev: sharedState.rev + 1 };
+  }
+  if (op === 'ready' && fields.get('move') === 'partial') {
+    sharedState = { ...sharedState, start: Date.now() + 10, rev: sharedState.rev + 1 };
+  }
+  if (op === 'confirm' && fields.get('move') === 'partial') {
+    sharedState = { ...sharedState, outputs: [desk, phone], move: '', target: '', rev: sharedState.rev + 1 };
+    partialConfirmed.resolve(fields);
+  }
+  if (op === rejectDeviceOp) return Response.json({ ...sharedState, at: Date.now(), error: 'Device busy' }, { status: 409 });
+  if (['pause', 'play', 'leave', 'next', 'previous', 'skip', 'seek'].includes(op)) {
+    deviceOps.push(op);
+    sharedState = { ...sharedState, seq: sharedState.seq + 1, rev: sharedState.rev + 1, action: op };
+    if (op === 'leave') sharedState.outputs = [desk];
+    if (op === 'pause') { sharedState.move = ''; sharedState.target = ''; }
+    if (op === 'pause' || op === 'play') sharedState.playing = op === 'play';
+    if (op === 'seek') sharedState.position = Number(fields.get('position'));
+  }
+  return Response.json({ ...sharedState, at: Date.now() });
+};
+await player.playSongs(sharedIds); await settle();
+currentPl = playlists.at(-1)!;
+currentPl.emit({ playing: true });
+player.setDevices(true); await settle();
+player.pause();
+assert.equal(currentPl.playing, false, 'a grouped leader pauses without waiting for the server');
+await settle();
+assert.deepEqual(deviceOps, ['pause']);
+currentPl.emit({ playing: true });
+assert.equal(currentPl.playing, false, 'an unsolicited native resume cannot unpause the group');
+player.play();
+assert.equal(currentPl.playing, false, 'explicit Play waits for the coordinator');
+await settle();
+assert.equal(currentPl.playing, true);
+currentPl.emit({ playing: false });
+assert.equal(state.getState().playIntent, true, 'decoder preparation is not an interruption');
+currentPl.emit({ playing: true });
+currentPl.listeners.get('playlistStatusUpdate')!(currentPl.status({ playing: false }));
+assert.equal(state.getState().playIntent, true, 'a stale stop cannot supersede the current native state');
+currentPl.emit({ playing: false, isBuffering: true, isLoaded: false });
+assert.equal(state.getState().playIntent, true, 'buffering keeps playback intent');
+currentPl.emit({ playing: false, isBuffering: false });
+assert.equal(state.getState().playIntent, false, 'a real focus loss within the startup grace period stops the leader');
+await settle();
+assert.deepEqual(deviceOps, ['pause', 'play', 'pause']);
+player.play(); await settle(); currentPl.emit({ playing: true });
+currentPl.emit({ playing: false, error: { message: 'Source error' } });
+player.play(); await settle(); await settle();
+assert.notEqual(playlists.at(-1), currentPl, 'the next coordinated Play retries a broken native decoder');
+currentPl = playlists.at(-1)!;
+assert.equal(currentPl.playing, true);
+assert.equal(state.getState().current?.id, 'group-a');
+currentPl.emit({ playing: true, currentTime: 9 });
+player.previous(); await settle();
+assert.equal(deviceOps.at(-1), 'seek', 'Previous past three seconds seeks the group');
+const beforeNavigation = deviceOps.length;
+player.next(); await settle();
+assert.equal(state.getState().current?.id, 'group-b');
+player.previous(); await settle();
+assert.equal(state.getState().current?.id, 'group-a');
+assert.equal(deviceOps.length, beforeNavigation, 'leader track changes stay in the local queue');
+await player.seekTo(1_000); await settle();
+assert.equal(sharedState.position, 99_999, 'a group leader seeks to the final valid shared millisecond');
+player.setDevices(false);
+await player.seekTo(1_000);
+assert.equal(progress.getState().positionSec, 99.75, 'standalone playback keeps its local end margin');
+
+async function checkReadOnlyQueue() {
+  const before = state.getState();
+  const operations = deviceOps.length;
+  assert.equal(player.addToQueue(['hidden']), 0);
+  assert.equal(player.playNext(['hidden']), 0);
+  assert.equal(player.removeAt(1), false);
+  player.move(0, 1);
+  player.skipTo(1);
+  player.setShuffle(!before.shuffle);
+  player.cycleRepeat();
+  player.setRate(1.5);
+  player.setSleepTimer(15);
+  player.clearUpcoming();
+  player.clearQueue();
+  player.stop();
+  player.acceptRemoteQueue({ songIds: ['other'], index: 0, positionSec: 0, changedBy: 'Other', changedAt: '' });
+  if (before.recentSessions.length) await player.resumeQueueSession(before.recentSessions[0].id);
+  await settle();
+  const after = state.getState();
+  assert.equal(after.queue, before.queue);
+  assert.equal(after.index, before.index);
+  assert.equal(after.shuffle, before.shuffle);
+  assert.equal(after.repeat, before.repeat);
+  assert.equal(after.rate, before.rate);
+  assert.equal(after.sleepTimer, before.sleepTimer);
+  assert.equal(after.playIntent, before.playIntent);
+  assert.equal(deviceOps.length, operations, 'a local queue index is never sent to a room');
+}
+
+sharedState = { ...sharedState, owner: desk, action: 'share', position: 0, playing: true };
+await player.playSongs(sharedIds); await settle();
+currentPl = playlists.at(-1)!;
+player.setDevices(true); await settle();
+await checkReadOnlyQueue();
+currentPl.emit({ playing: false });
+await delay(720); // Cross a drift check while the decoder waits for the first focus grant.
+assert.equal(state.getState().playIntent, true);
+assert.ok(!deviceOps.includes('leave'), 'a cold decoder must not be mistaken for an unplugged follower');
+currentPl.emit({ playing: true });
+currentPl.emit({ playing: false }); await settle();
+assert.equal(deviceOps.at(-1), 'leave', 'unplugging on a follower must not pause the other speakers');
+currentPl.emit({ playing: true });
+assert.equal(currentPl.playing, false, 'focus regain cannot revive a removed phone');
+assert.equal(state.getState().playIntent, false);
+
+phase = 'independent queue while controlling another player';
+const { canEditQueue, sharedPlayback, useDevices } = await import('../outputs');
+const { useUi } = await import('../../state/ui');
+const { remoteControl } = await import('../../features/player/deviceUi');
+player.setDevices(false);
+await player.playSongs(['private-a', 'private-b']); await settle();
+assert.equal(player.playNext(['', 'private-c']), 1);
+assert.equal(player.addToQueue(['']), 0);
+const localVersion = useDevices.getState().outputVersion;
+const localQueue = state.getState().queue;
+currentPl = playlists.at(-1)!;
+// Accumulate enough audible time to qualify for one history entry on replacement.
+const phoneClock = Date.now;
+const phoneStart = phoneClock() - 31_000;
+try {
+  for (let second = 0; second <= 31; ++second) {
+    Date.now = () => phoneStart + second * 1000;
+    currentPl.emit({ playing: true, currentTime: second });
+  }
+} finally {
+  Date.now = phoneClock;
+}
+sharedState = { ...sharedState, owner: desk, outputs: [desk], playing: true, duration: 32_903, action: 'share' };
+player.setDevices(true); await settle();
+currentPl.emit({ playing: true, currentTime: 32 });
+assert.equal(currentPl.playing, true, 'discovery must not silence independent local playback');
+assert.equal(canEditQueue(localVersion), false);
+await checkReadOnlyQueue();
+const room = sharedPlayback()!.live!;
+player.pauseIndependent({ ...room, epoch: room.epoch - 1 });
+assert.equal(currentPl.playing, true, 'a stale Pause here must not affect a different player');
+const priorCommands = deviceOps.length;
+player.pauseIndependent(room);
+assert.equal(currentPl.playing, false);
+assert.equal(state.getState().queue, localQueue, 'Pause here retains the independent queue');
+assert.equal(deviceOps.length, priorCommands, 'Pause here does not pause the room');
+await player.startRadio({ songId: 'library-provenance-seed' });
+const roomRadio = deviceBodies.findLast(f => f.get('op') === 'replace')?.get('queue')?.split(',');
+assert.equal(roomRadio?.[0], 'library-provenance-seed');
+assert(roomRadio?.includes('catalog-server'), 'the radio tail belongs in the same room replacement');
+assert.equal(state.getState().queue, localQueue, 'radio must not append its recommendations to local playback');
+rejectDeviceOp = 'pause';
+assert.equal(await remoteControl(sharedPlayback(), room, 'toggle'), false);
+assert.match(useUi.getState().toast?.message ?? '', /Pause not confirmed/);
+assert.equal(useUi.getState().toast?.kind, 'error');
+rejectDeviceOp = 'seek';
+await player.seekTo(50);
+assert.match(useUi.getState().toast?.message ?? '', /Seek not confirmed/);
+assert.equal(deviceBodies.findLast(f => f.get('op') === 'seek')?.get('position'), '32902');
+rejectDeviceOp = '';
+sharedState = { ...sharedState, index: 1, playId: 'last', repeat: 'off', rev: sharedState.rev + 1 };
+await sharedPlayback()!.command('read');
+player.next(); await settle();
+assert.equal(deviceOps.length, priorCommands, 'no Next at the end of a remote queue');
+const beforeRadio = deviceBodies.filter(f => f.get('op') === 'replace').length;
+const delayedRadio = deferred<Song[]>();
+similar = () => delayedRadio.promise;
+const pendingRemoteRadio = player.startRadio({ songId: 'unknown-remote-seed' });
+await settle();
+assert.equal(await remoteControl(sharedPlayback(), sharedPlayback()!.live!, 'toggle'), true);
+delayedRadio.resolve([song('catalog-server')]);
+await pendingRemoteRadio;
+assert.equal(deviceBodies.filter(f => f.get('op') === 'replace').length, beforeRadio,
+  'a radio request that completes after remote Pause must not restart the room');
+player.setDevices(false);
+assert.equal(canEditQueue(localVersion), false, 'a gesture started before the switch remains invalid after returning');
+assert.equal(canEditQueue(), true);
+
+phase = 'pause while the receiving phone waits for a slow song';
+const heldSong = deferred<void>();
+missingLocal.add('held-receiver');
+remoteWaits.set('held-receiver', heldSong.promise);
+sharedState = { ...sharedState, action: 'move', move: 'pending', target: phone, queue: 'held-receiver', index: 0,
+  playing: true, playId: 'incoming', rev: sharedState.rev + 1 };
+player.setDevices(true); await settle(); await settle();
+assert.equal(songRequests.get('held-receiver'), 1);
+const playCalls = currentPl.playCalls;
+player.pause(); await settle();
+heldSong.resolve(); await settle(); await settle();
+assert.equal(currentPl.playCalls, playCalls, 'late receiver metadata must not restart a paused phone');
+assert.equal(state.getState().queue, localQueue, 'cancelled receiver leaves the independent queue untouched');
+assert.equal(deviceBodies.some(f => f.get('op') === 'ready' && f.get('move') === 'pending'), false);
+missingLocal.delete('held-receiver');
+remoteWaits.delete('held-receiver');
+player.setDevices(false);
+
+phase = 'pause while the receiving phone prepares the audio file';
+const heldAudio = deferred<void>();
+directVerified = false;
+stageWait = heldAudio.promise;
+sharedState = { ...sharedState, action: 'move', move: 'preparing', target: phone, queue: 'held-audio', index: 0,
+  playing: true, playId: 'incoming-audio', rev: sharedState.rev + 1 };
+player.setDevices(true); await settle(); await settle();
+assert.equal(stageAttempts.some(key => key.includes(':song:held-audio:')), true);
+assert.equal(state.getState().queue, localQueue, 'the original queue remains selected while staging incoming audio');
+player.pause(); await settle();
+stageWait = null; heldAudio.resolve(); await settle(); await settle();
+assert.equal(currentPl.playCalls, playCalls);
+assert.equal(state.getState().queue, localQueue);
+assert.equal(deviceBodies.some(f => f.get('op') === 'ready' && f.get('move') === 'preparing'), false);
+directVerified = true;
+player.setDevices(false);
+
+phase = 'pause after receiver preparation while the server is still confirming the move';
+const { parsePlayback, playbackStorageKey } = await import('../persist');
+const storedSong = () => parsePlayback(storage.get(playbackStorageKey(fixture.id)) ?? null, fixture.id)?.model.items[0]?.songId;
+await player.seekTo(17.25);
+player.setRate(1.25);
+player.cycleRepeat();
+const phoneRepeat = state.getState().repeat;
+sharedState = { ...sharedState, action: 'move', move: 'unconfirmed', target: phone, queue: 'prepared-track', index: 0,
+  position: 0, playing: true, playId: 'prepared', rev: sharedState.rev + 1 };
+player.setDevices(true); await settle(); await settle();
+assert.equal(deviceBodies.some(f => f.get('op') === 'ready' && f.get('move') === 'unconfirmed'), true);
+assert.equal(state.getState().queue[0].songId, 'prepared-track');
+assert.equal(storedSong(), 'private-a', 'the unconfirmed track cannot overwrite the saved phone queue');
+player.pause(); await settle();
+heldReady.resolve(); await settle(); await settle();
+assert.equal(state.getState().queue, localQueue, 'a cancelled move restores the phone queue even after the native track is ready');
+assert.equal(storedSong(), 'private-a', 'the cancelled track must not become the phone resume item');
+assert.equal(recordedListens.includes('private-a'), false, 'cancel must not finalize an independent listen');
+assert.equal(state.getState().recentSessions.some(s => s.id === localQueue[0].occurrenceId), false);
+assert.equal(state.getState().playIntent, false);
+assert.equal(state.getState().rate, 1.25);
+assert.equal(state.getState().repeat, phoneRepeat);
+assert.equal(progress.getState().positionSec, 17.25);
+assert.equal(currentPl.playCalls, playCalls);
+player.setDevices(false);
+
+phase = 'a confirmed move keeps the received queue';
+sharedState = { ...sharedState, action: 'move', move: 'accepted', target: phone, queue: 'accepted-track', playing: false,
+  playId: 'accepted-track', rev: sharedState.rev + 1 };
+player.setDevices(true); await settle(); await settle();
+assert.equal(sharedPlayback()!.live!.outputs.includes(phone), true);
+assert.equal(state.getState().queue[0]?.songId, 'accepted-track');
+assert.equal(storedSong(), 'accepted-track');
+assert.equal(recordedListens.filter(id => id === 'private-a').length, 1, 'one history entry after confirmed handoff');
+assert.equal(state.getState().recentSessions.some(s => s.id === localQueue[0].occurrenceId), true);
+player.setDevices(false);
+assert.equal(state.getState().queue[0]?.songId, 'accepted-track', 'disconnect does not roll back a confirmed transfer');
+
+phase = 'a paused receiver must seek before confirming an unknown Opus rendition';
+settings.setState({ streamQualityWifi: 'opus128' });
+localSongs.set('partial-shared', partialSong('partial-shared'));
+remoteSongs.set('partial-shared', { ...partialSong('partial-shared'), suffix: '  ' });
+sharedState = { ...sharedState, outputs: [desk], action: 'move', move: 'partial', target: phone, queue: 'partial-shared',
+  playId: 'partial-shared', position: 13_000, duration: 40_000, playing: false, rev: sharedState.rev + 1 };
+currentPl.currentTime = 0;
+player.setDevices(true); await settle(); await settle();
+assert.equal(songRequests.get('partial-shared'), 1, 'preflight and rebuild share the active metadata lookup');
+assert.equal(stageAttempts.filter(key => key.endsWith(':song:partial-shared:opus:128')).length, 1);
+assert.match(selectedUri(), /^file:/);
+assert.equal(deviceBodies.some(f => f.get('op') === 'ready' && f.get('move') === 'partial'), false);
+currentPl.emit({ duration: 40 });
+assert.equal(currentPl.seekTargets.at(-1), 13);
+assert.equal(state.getState().durationSec, 40, 'a whole file must not acquire 13 seconds of extra duration');
+await sharedPlayback()!.share();
+const waitingHead = deviceBodies.findLast(f => f.get('op') === 'share');
+assert.equal(waitingHead?.get('position'), '0', 'a dispatched seek is not yet an observed playhead');
+assert.equal(waitingHead?.get('duration'), '40000');
+currentPl.currentTime = 13;
+const confirmation = await Promise.race([partialConfirmed.promise, delay(1_000)]);
+assert.ok(confirmation instanceof URLSearchParams);
+assert.equal(confirmation.get('position'), '13000');
+assert.equal(confirmation.get('playing'), '0');
+await settle();
+assert.equal(sharedPlayback()!.live!.outputs.includes(phone), true);
+player.setDevices(false);
+currentPl.currentTime = 0;
+settings.setState({ streamQualityWifi: 'original' });
+
+// Media3 sends explicit requests via the same headless task, even if the
+// phone has no local queue. Never fall back to a generic library selection.
+player.clearQueue();
+sharedState = { ...sharedState, outputs: [desk], queue: sharedIds.join(','), index: 0, playId: 'first', action: 'share', move: '', target: '' };
+player.setDevices(true); await settle();
+const results: number[] = [];
+const carResumeItems: [string, number][] = [];
+mock.module('expo', () => ({ requireNativeModule: () => ({
+  isAutoRequestPending: () => true, invalidateAutoLibrary() {}, setAutoPlaybackModes() {},
+  finishAutoRequest: (_id: string, _items: string, code: number) => results.push(code),
+}) }));
+mock.module('../../auto/catalog', () => ({
+  onMissingCarArtwork() {}, resolvePlayback: async () => null,
+  browse() {}, getItem() {}, isGenericVoice() {}, queueTarget: () => 1, resumeMediaId() {}, search() {},
+  resumeItem: (_account: string, id: string, seconds: number) => { carResumeItems.push([id, seconds]); return { id }; },
+}));
+const { handleCarRequest } = await import('../../auto/task');
+for (const action of ['play', 'pause', 'seek', 'next', 'previous', 'stop'] as const) {
+  await handleCarRequest({ requestId: action, action, value: action === 'seek' ? '8000' : '', offset: 0, limit: 1 });
+  await settle();
+}
+assert.deepEqual(results, [0, 0, 0, 0, 0, 0]);
+assert.deepEqual(deviceOps.slice(-6), ['play', 'pause', 'seek', 'next', 'previous', 'pause']);
+sharedState = { ...sharedState, index: 1, playId: 'last', rev: sharedState.rev + 1 };
+await sharedPlayback()!.command('read');
+const beforeUnsupported = deviceOps.length;
+for (const action of ['resumeItem', 'select', 'shuffle', 'repeat', 'next'] as const) {
+  await handleCarRequest({ requestId: action, action, value: 'stale-phone-row', offset: 0, limit: 1 });
+}
+assert.deepEqual(carResumeItems, [['group-b', 8]], 'car Resume follows the room selection and cursor');
+assert.deepEqual(results.slice(-5), [0, -6, -6, -6, -6]);
+assert.equal(deviceOps.length, beforeUnsupported, 'unsupported car commands do not fall back to the phone');
+assert.equal(state.getState().queue.length, 0);
+assert.equal(currentPl.playing, false);
+phase = 'queue actions across a player switch';
+const heldAlbum = deferred<string[]>();
+mock.module('expo-clipboard', () => ({ setStringAsync: async () => {} }));
+mock.module('expo-router', () => ({ router: {} }));
+mock.module('../../db/repo/playlists', () => ({ deletePlaylistLocal() {} }));
+mock.module('../../db/sync', () => ({ refreshPlaylist() {} }));
+mock.module('../../features/actions/likes', () => ({ MSG_OFFLINE_SAVE: '', toggleLike() {} }));
+mock.module('../../features/actions/playlistWrites', () => ({ removeFromPlaylist() {} }));
+mock.module('../../features/actions/resolve', () => ({
+  albumSongIds: () => heldAlbum.promise, artistSongIds() {}, playlistSongIds() {},
+}));
+const { queueSongs, runSongAction, runCollectionAction } = await import('../../features/actions/runners');
+const subject = { id: 'local-selection', title: 'Local', albumId: null, artistId: null, starred: false };
+useUi.getState().hideToast();
+await runSongAction('playNext', subject, {});
+assert.equal(queueSongs([subject.id], false), false);
+assert.equal(state.getState().queue.length, 0);
+assert.equal(useUi.getState().toast, null, 'a remote-only queue action must not show success');
+player.setDevices(false);
+const addingAlbum = runCollectionAction('addToQueue', { ...subject, kind: 'album' });
+player.setDevices(true); await settle();
+player.setDevices(false);
+heldAlbum.resolve(['song-from-a-stale-album']); await addingAlbum;
+assert.equal(state.getState().queue.length, 0, 'an album resolving after a player switch cannot edit the old queue');
+assert.equal(queueSongs([''], true), false);
+assert.equal(useUi.getState().toast, null);
+assert.equal(queueSongs([subject.id, ''], false), true);
+assert.equal(useUi.getState().toast?.message, 'Added to queue');
+assert.deepEqual(state.getState().queue.map(it => it.songId), [subject.id]);
+assert.equal(queueSongs([subject.id], true), true);
+useUi.getState().hideToast();
+await runSongAction('removeFromQueue', subject, { queueIndex: 1, queueOccurrenceId: state.getState().queue[0].occurrenceId });
+assert.equal(state.getState().queue.length, 2, 'a stale duplicate song cannot remove a different occurrence');
+assert.equal(useUi.getState().toast, null);
+await runSongAction('removeFromQueue', subject, { queueIndex: 1, queueOccurrenceId: state.getState().queue[1].occurrenceId });
+assert.equal(state.getState().queue.length, 1);
+assert.equal(useUi.getState().toast?.message, 'Removed from queue');
 console.log('F01 F04 F05 F12 F13 runtime regressions passed');
 clearTimeout(watchdog);
 console.log('runtime regressions passed');

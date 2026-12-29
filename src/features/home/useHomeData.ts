@@ -20,6 +20,7 @@ import type { AlbumRow, PlaylistRow, SongRow } from '@/db/types';
 import { useIsOffline } from '@/downloads/network';
 import { notPlayedLately, localDay, MIX_MESSAGES, PRESETS, runPreset, type MixPreset } from '@/mixes';
 import { usePlayerStore, type QueueSession } from '@/player';
+import { useDevices } from '@/player/outputs';
 import { useSession } from '@/state/session';
 import { useSettings } from '@/state/settings';
 import { kv } from '@/state/storage';
@@ -174,6 +175,7 @@ export function useHomeData(): HomeData {
   const folderName = useMusicFolderName(musicFolderId);
   // The player's earlier queues are already account-scoped (it republishes them on every account switch).
   const recentSessions = usePlayerStore((s) => s.recentSessions);
+  const controlling = useDevices(s => s.remote);
   const queueHead = usePlayerStore((s) => s.queue[0]?.occurrenceId ?? null);
   const queueLength = usePlayerStore((s) => s.queue.length);
   const queueTitle = usePlayerStore((s) => (s.queue.length ? (s.context?.title ?? 'Queue') : null));
@@ -206,13 +208,13 @@ export function useHomeData(): HomeData {
       daily: { songs: m?.daily ?? [], message: m?.dailyMessage ?? null, ready: m !== undefined && !libraryEmpty },
       mixes: libraryEmpty ? [] : presets,
       mixesNote: mixScopeLabel({ offline, musicFolderId }, folderName),
-      sessions: libraryEmpty ? [] : recentSessionsShelf(recentSessions, { head: queueHead, length: queueLength, title: queueTitle }),
+      sessions: libraryEmpty || controlling ? [] : recentSessionsShelf(recentSessions, { head: queueHead, length: queueLength, title: queueTitle }),
       newest: newest.value ?? l?.newest ?? [],
       playlists: l?.playlists ?? [],
       rediscover: fillShelf(m?.notLately ?? [], l?.rediscoverServer ?? [], SHELF_SIZE),
       random: random.value ?? l?.random ?? [],
     });
-  }, [local.data, mixes.data, recent.value, newest.value, random.value, libraryEmpty, personalized, offline, musicFolderId, folderName, recentSessions, queueHead, queueLength, queueTitle]);
+  }, [local.data, mixes.data, recent.value, newest.value, random.value, libraryEmpty, personalized, offline, musicFolderId, folderName, recentSessions, controlling, queueHead, queueLength, queueTitle]);
 
   return {
     items,

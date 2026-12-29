@@ -13,12 +13,14 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { player, usePlayerStore } from '@/player';
+import { canEditQueue, sharedPlayback, useDevices } from '@/player/outputs';
 import type { QueueItem } from '@/player/types';
 import { haptics } from '@/ui/haptics';
 import { FrostedSurface } from '@/ui/components/FrostedSurface';
 import { spacing } from '@/ui/tokens';
 
 import { openSongActions } from '../actions';
+import { remoteControl, type RemoteTrack } from './deviceUi';
 import { FONTS, PLAYER_COLORS, UPNEXT } from './look';
 import { autoplayHeader, sheetOpenness, snapOpen } from './np-logic';
 import { QueueRow } from './QueueRow';
@@ -38,15 +40,18 @@ type Entry =
 export interface UpNextSheetProps {
   /** Resting top (from the screen top) computed by nowPlayingLayout. */
   restingTop: number;
+  remote?: RemoteTrack | null;
 }
 
-export function UpNextSheet({ restingTop }: UpNextSheetProps) {
+export function UpNextSheet({ restingTop, remote }: UpNextSheetProps) {
+  const version = useDevices(s => s.outputVersion);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const queue = usePlayerStore((s) => s.queue);
   const index = usePlayerStore((s) => s.index);
-  const autoplay = usePlayerStore((s) => s.autoplayItems);
-  const autoplayLoading = usePlayerStore((s) => s.autoplayLoading);
+  const autoplayItems = usePlayerStore((s) => s.autoplayItems);
+  const autoplay = remote ? [] : autoplayItems;
+  const autoplayLoading = usePlayerStore((s) => !remote && s.autoplayLoading);
   const context = usePlayerStore((s) => s.context);
   const currentTitle = usePlayerStore((s) => s.current?.title ?? null);
 
@@ -108,8 +113,11 @@ export function UpNextSheet({ restingTop }: UpNextSheetProps) {
   const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }));
   const solidStyle = useAnimatedStyle(() => ({ opacity: sheetOpenness(y.value, travel) }));
 
-  const next = upcoming(queue, index, MAX_ROWS);
-  const lastQueued = queue.length ? queue[queue.length - 1] : null;
+  const nextIndex = remote ? remote.state.index + 1 : 0;
+  const next = remote ? remote.ids.slice(nextIndex, nextIndex + MAX_ROWS).map((songId, i) => ({
+    item: { songId, occurrenceId: `shared:${nextIndex + i}:${songId}` }, index: nextIndex + i,
+  })) : upcoming(queue, index, MAX_ROWS);
+  const lastQueued = !remote && queue.length ? queue[queue.length - 1] : null;
   const ids = [...next.map((n) => n.item.songId), ...autoplay.map((a) => a.songId), ...(lastQueued ? [lastQueued.songId] : [])];
   const songs = useSongsMap(ids);
 
@@ -123,22 +131,27 @@ export function UpNextSheet({ restingTop }: UpNextSheetProps) {
   }
   if (data.length === 0) data.push({ kind: 'empty' });
 
-  const onRow = (i: number) => player.skipTo(i);
+  const onRow = (i: number) => {
+    if (remote) void remoteControl(sharedPlayback(), remote.state, 'skip', i);
+    else if (canEditQueue(version) && queue[i] && queue[i] === usePlayerStore.getState().queue[i]) player.skipTo(i);
+  };
   const onRowMore = (i: number) => {
-    const it = usePlayerStore.getState().queue[i];
-    if (it) openSongActions(it.songId, { queueIndex: i, context: context ?? undefined });
+    if (!canEditQueue(version)) return;
+    const it = queue[i];
+    if (it && it === usePlayerStore.getState().queue[i]) openSongActions(it.songId, { queueIndex: i, context: context ?? undefined });
   };
   const onAuto = (i: number) => {
-    const it = usePlayerStore.getState().autoplayItems[i];
-    if (!it) return;
-    player.addToQueue([it.songId]);
+    const it = autoplay[i];
+    if (!canEditQueue(version) || !it || it !== usePlayerStore.getState().autoplayItems[i]) return;
+    if (!player.addToQueue([it.songId])) return;
     // Jump to the occurrence just appended (only when the append is confirmed in the store).
     const q = usePlayerStore.getState().queue;
     const last = q.length - 1;
     if (last >= 0 && q[last].songId === it.songId) player.skipTo(last);
   };
   const onAutoMore = (i: number) => {
-    const it = usePlayerStore.getState().autoplayItems[i];
+    if (!canEditQueue(version)) return;
+    const it = autoplay[i];
     if (it) openSongActions(it.songId, { context: context ?? undefined });
   };
 
@@ -152,7 +165,8 @@ export function UpNextSheet({ restingTop }: UpNextSheetProps) {
               index={item.index}
               recyclingKey={item.item.occurrenceId}
               onPress={onRow}
-              onMore={onRowMore}
+              onMore={remote ? undefined : onRowMore}
+              fallbackTitle={remote ? `Track ${item.index + 1}` : undefined}
             />
           </View>
         );
@@ -208,10 +222,10 @@ export function UpNextSheet({ restingTop }: UpNextSheetProps) {
           // (Android double-tap sends `activate`; onAccessibilityTap alone is iOS-only).
           accessibilityActions={[
             { name: 'activate', label: expanded ? 'Collapse Up Next' : 'Expand Up Next' },
-            { name: 'seeAll', label: 'See all of the queue' },
+            ...(remote ? [] : [{ name: 'seeAll', label: 'See all of the queue' }]),
           ]}
           onAccessibilityAction={(e) => {
-            if (e.nativeEvent.actionName === 'seeAll') router.push('/queue');
+            if (!remote && canEditQueue(version) && e.nativeEvent.actionName === 'seeAll') router.push('/queue');
             else snap(!expanded);
           }}
           onAccessibilityTap={() => snap(!expanded)}
@@ -221,14 +235,14 @@ export function UpNextSheet({ restingTop }: UpNextSheetProps) {
           </View>
           <View style={styles.header}>
             <Text style={styles.title}>Up Next</Text>
-            <Pressable
-              onPress={() => router.push('/queue')}
+            {!remote && <Pressable
+              onPress={() => { if (canEditQueue(version)) router.push('/queue'); }}
               hitSlop={12}
               accessibilityRole="button"
               accessibilityLabel="See all of the queue"
             >
               <Text style={styles.seeAll}>See all</Text>
-            </Pressable>
+            </Pressable>}
           </View>
         </View>
       </GestureDetector>

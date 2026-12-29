@@ -13,6 +13,7 @@ import { songIdSet, type QueueModel } from './queue';
 const MAX_ROWS = 3000;
 const MAX_REMOTE_LOOKUPS = 40;
 const REMOTE_CONCURRENCY = 4;
+const FORMAT_LOOKUP_MS = 1_500;
 
 /** Converts an API song into the same row shape the library database produces. */
 export function songRowFromApi(s: Song): SongRow | null {
@@ -23,6 +24,7 @@ export function songRowFromApi(s: Song): SongRow | null {
 export class SongRowCache {
   private rows = new Map<string, SongRow>();
   private remote = new Map<string, Promise<void>>();
+  private readonly checkedFormat = new WeakSet<SongRow>();
   private generation = 0;
 
   get(id: string): SongRow | undefined {
@@ -43,22 +45,33 @@ export class SongRowCache {
     this.remote.clear();
   }
 
-  /** Loads rows for `ids` that are not cached yet. Network lookups only when online and asked for. */
-  async ensure(ids: readonly string[], opts: { network?: boolean; concurrency?: 1 | 4 } = {}): Promise<void> {
+  /** Only a selected track about to seek may need a second look at an incomplete row. */
+  async ensure(ids: readonly string[], opts: { network?: boolean; concurrency?: 1 | 4; formatFor?: string } = {}): Promise<void> {
     const generation = this.generation;
-    const missing = [...new Set(ids)].filter((id) => !this.rows.has(id));
+    const needsLookup = (id: string) => {
+      const row = this.rows.get(id);
+      return !row || (id === opts.formatFor && !row.suffix.trim() && !this.checkedFormat.has(row));
+    };
+    const missing = [...new Set(ids)].filter(needsLookup);
     if (missing.length === 0) return;
+    const fill = (row: SongRow) => {
+      const existing = this.rows.get(row.id);
+      if (!existing) this.rows.set(row.id, row);
+      else if (!existing.suffix.trim() && row.suffix.trim()) {
+        this.rows.set(row.id, { ...existing, suffix: row.suffix, bitRate: row.bitRate || existing.bitRate });
+      }
+    };
     if (hasDb() && currentAccountId() === getAccount()?.id) {
       try {
         const found = await getSongsMap(missing);
         if (generation !== this.generation) return;
-        for (const row of found.values()) this.rows.set(row.id, row);
+        for (const row of found.values()) fill(row);
       } catch {
         // Database closed mid-read (account switch): fall through to the network path.
       }
     }
     if (generation !== this.generation) return;
-    const still = missing.filter((id) => !this.rows.has(id)).slice(0, MAX_REMOTE_LOOKUPS);
+    const still = missing.filter(needsLookup).slice(0, MAX_REMOTE_LOOKUPS);
     const client = getClientOrNull();
     if (!opts.network || still.length === 0 || !client || isOfflineNow()) return;
     let next = 0;
@@ -70,8 +83,12 @@ export class SongRowCache {
           let request = this.remote.get(id);
           if (!request) {
             request = (async () => {
-              const row = songRowFromApi(await client.getSong(id));
-              if (generation === this.generation && row) this.rows.set(row.id, row);
+              const init = id === opts.formatFor ? { timeoutMs: FORMAT_LOOKUP_MS } : undefined;
+              const row = songRowFromApi(await client.getSong(id, init));
+              if (generation !== this.generation || row?.id !== id) return;
+              fill(row);
+              // getSong itself can omit the suffix. A move's preflight and rebuild share that result.
+              if (!row.suffix.trim()) this.checkedFormat.add(this.rows.get(id)!);
             })();
             this.remote.set(id, request);
           }

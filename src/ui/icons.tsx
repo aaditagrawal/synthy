@@ -41,6 +41,7 @@ import Lock from 'lucide-react-native/icons/lock';
 import LogOut from 'lucide-react-native/icons/log-out';
 import Mail from 'lucide-react-native/icons/mail';
 import MicVocal from 'lucide-react-native/icons/mic-vocal';
+import Monitor from 'lucide-react-native/icons/monitor';
 import Moon from 'lucide-react-native/icons/moon';
 import Music from 'lucide-react-native/icons/eighth-notes';
 import Pencil from 'lucide-react-native/icons/pencil';
@@ -58,6 +59,7 @@ import Shuffle from 'lucide-react-native/icons/shuffle';
 import SkipBack from 'lucide-react-native/icons/skip-back';
 import SkipForward from 'lucide-react-native/icons/skip-forward';
 import SlidersHorizontal from 'lucide-react-native/icons/sliders-horizontal';
+import Smartphone from 'lucide-react-native/icons/smartphone';
 import Sparkles from 'lucide-react-native/icons/sparkles';
 import Speaker from 'lucide-react-native/icons/speaker';
 import Star from 'lucide-react-native/icons/star';
@@ -67,6 +69,7 @@ import Upload from 'lucide-react-native/icons/upload';
 import User from 'lucide-react-native/icons/user';
 import UserRound from 'lucide-react-native/icons/user-round';
 import Users from 'lucide-react-native/icons/users';
+import Volume2 from 'lucide-react-native/icons/volume-2';
 import WifiOff from 'lucide-react-native/icons/wifi-off';
 import X from 'lucide-react-native/icons/x';
 import ArrowDown from 'lucide-react-native/icons/arrow-down';
@@ -188,6 +191,9 @@ const REGISTRY = {
   repeatOne: lucide(Repeat1),
   waveform: lucide(AudioLines),
   speaker: lucide(Speaker),
+  monitor: lucide(Monitor),
+  phone: lucide(Smartphone),
+  volume: lucide(Volume2),
   lyrics: lucide(MicVocal),
   queue: lucide(ListMusic),
   playNext: lucide(ListEnd),

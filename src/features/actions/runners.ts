@@ -11,13 +11,14 @@ import { MSG_UNCERTAIN } from '@/features/detail/playlistEdit';
 import { downloads } from '@/downloads/manager';
 import { isOfflineNow } from '@/downloads/network';
 import { reservePlayback } from '@/features/home/playbackIntent';
-import { player } from '@/player';
+import { player, usePlayerStore } from '@/player';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import type { PlayContext } from '@/player/types';
 import { refreshPlaylist } from '@/db/sync';
 import { getAccount, getClient } from '@/state/session';
 
 import { confirmAction } from './confirm';
-import type { ActionKey } from './items';
+import { editsQueue, queuedMessage, type ActionKey } from './items';
 import { MSG_OFFLINE_SAVE, toggleLike } from './likes';
 import { notify } from './notify';
 import { removeFromPlaylist } from './playlistWrites';
@@ -160,16 +161,21 @@ export async function startSongRadio({ id, title }: Pick<SongSubject, 'id' | 'ti
   }
 }
 
+export function queueSongs(ids: string[], next: boolean): boolean {
+  const added = next ? player.playNext(ids) : player.addToQueue(ids);
+  const message = queuedMessage(added, next);
+  if (!message) return false;
+  notify(message);
+  return true;
+}
+
 export async function runSongAction(key: ActionKey, s: SongSubject, ctx: SongActionContext): Promise<RunResult> {
   if (refusedOffline(key)) return 'stay';
+  if (editsQueue(key) && !canEditQueue()) return 'close';
   switch (key) {
     case 'playNext':
-      player.playNext([s.id]);
-      notify('Playing next');
-      return 'close';
     case 'addToQueue':
-      player.addToQueue([s.id]);
-      notify('Added to queue');
+      queueSongs([s.id], key === 'playNext');
       return 'close';
     case 'addToPlaylist':
       router.push({ pathname: '/playlist-picker', params: { songIds: s.id } });
@@ -215,8 +221,10 @@ export async function runSongAction(key: ActionKey, s: SongSubject, ctx: SongAct
     }
     case 'removeFromQueue':
       if (ctx.queueIndex != null) {
-        player.removeAt(ctx.queueIndex);
-        notify('Removed from queue');
+        const { queue, index } = usePlayerStore.getState();
+        const row = queue[ctx.queueIndex];
+        if (row?.songId === s.id && row.occurrenceId === ctx.queueOccurrenceId && ctx.queueIndex !== index &&
+            player.removeAt(ctx.queueIndex)) notify('Removed from queue');
       }
       return 'close';
     default:
@@ -236,6 +244,8 @@ function contextFor(c: CollectionSubject): PlayContext {
 
 export async function runCollectionAction(key: ActionKey, c: CollectionSubject, currentPath?: string): Promise<RunResult> {
   if (refusedOffline(key)) return 'stay';
+  const version = useDevices.getState().outputVersion;
+  if (editsQueue(key) && !canEditQueue(version)) return 'close';
   const needsIds = key === 'play' || key === 'shuffle' || key === 'playNext' || key === 'addToQueue' || key === 'addToPlaylist';
   let ids: string[] = [];
   if (needsIds) {
@@ -251,7 +261,7 @@ export async function runCollectionAction(key: ActionKey, c: CollectionSubject, 
     const stillCurrent = intent.current;
     const sameAccount = intent.accountId !== null && intent.accountId === (getAccount()?.id ?? null);
     intent.release();
-    if (!sameAccount || ((key === 'play' || key === 'shuffle') && !stillCurrent)) return 'close';
+    if (!sameAccount || (key !== 'addToPlaylist' && !stillCurrent)) return 'close';
     if (!ids.length) {
       notify('No songs here yet.', 'error');
       return 'stay';
@@ -265,12 +275,8 @@ export async function runCollectionAction(key: ActionKey, c: CollectionSubject, 
       await player.shuffleSongs(ids, contextFor(c));
       return 'close';
     case 'playNext':
-      player.playNext(ids);
-      notify(ids.length === 1 ? 'Playing next' : `${ids.length} songs playing next`);
-      return 'close';
     case 'addToQueue':
-      player.addToQueue(ids);
-      notify(ids.length === 1 ? 'Added to queue' : `Added ${ids.length} songs to queue`);
+      if (canEditQueue(version)) queueSongs(ids, key === 'playNext');
       return 'close';
     case 'addToPlaylist':
       router.push({ pathname: '/playlist-picker', params: { songIds: join(ids) } });

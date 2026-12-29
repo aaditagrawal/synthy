@@ -5,6 +5,7 @@ import { networkAllowed, onNetworkAllowed, onNetworkBlocked } from '../api/netwo
 import { currentAccountId, db, dbEpoch, subscribe, type BindValue } from '../db/core';
 import { searchClause } from '../db/repo/search';
 import { normalizeText, sortKey } from '../db/text';
+import { canEditQueue } from '../player/outputs';
 import { usePlayerStore } from '../player/store';
 import type { PlayContext } from '../player/types';
 
@@ -361,7 +362,7 @@ async function home(account: string, loc: Location, offline: boolean, offset: nu
       offline ? 'Shuffle downloads' : 'Shuffle all songs'));
   }
   const player = usePlayerStore.getState();
-  if (player.index >= 0 && player.queue.length) head.push(folder(itemId(account, 'queue'), titles.queue, player.current?.title));
+  if (canEditQueue() && player.index >= 0 && player.queue.length) head.push(folder(itemId(account, 'queue'), titles.queue, player.current?.title));
   if (shortcuts?.recent) {
     head.push(folder(itemId(account, 'recent'), titles.recent));
   } else {
@@ -380,13 +381,14 @@ async function home(account: string, loc: Location, offline: boolean, offset: nu
 // The current song and what plays after it, in traversal order. Selecting a row skips to it.
 async function upNext(account: string, loc: Location, offset: number, limit: number): Promise<CarItem[]> {
   const { queue, index } = usePlayerStore.getState();
-  if (index < 0) return [];
+  if (index < 0 || !canEditQueue()) return [];
   const window = queue.slice(index, index + UP_NEXT + 1).map((item, i) => ({ item, position: index + i }))
     .slice(offset, offset + limit);
   if (!window.length) return [];
   const ids = [...new Set(window.map(w => w.item.songId))];
   const found = new Map((await mediaRows(`SELECT ${trackColumns} FROM songs s WHERE s.id IN (${ids.map(() => '?').join(', ')})`, ids))
     .map(row => [row.id, row]));
+  if (!canEditQueue() || usePlayerStore.getState().queue !== queue) return [];
   return window.flatMap(({ item, position }) => {
     const row: Row | undefined = found.get(item.songId) ?? (item.label ? {
       id: item.songId, title: item.label, subtitle: item.detail ?? '', groupKind: 'song', artworkFile: null, downloadArt: null,
@@ -537,7 +539,7 @@ export async function getItem(id: string): Promise<CarItem | null> {
   } else if (loc.kind === 'queue' && loc.song) {
     const current = queueTarget(id) !== null;
     const [row] = current ? await mediaRows(`SELECT ${trackColumns} FROM songs s WHERE s.id = ?`, [loc.song]) : [];
-    result = row ? { ...entry(account, loc, row), id } : null;
+    result = row && queueTarget(id) !== null ? { ...entry(account, loc, row), id } : null;
   } else if (loc.song) {
     const [row] = await mediaRows(`SELECT ${trackColumns} FROM songs s
       WHERE s.id = ? ${offline ? 'AND ' + available : ''}`, [loc.song]);
@@ -630,6 +632,7 @@ export async function resolvePlayback(request: { mediaId?: string; query?: strin
 
 /** The queue index an Up next row refers to, while that row still names the same song. */
 export function queueTarget(mediaId: string): number | null {
+  if (!canEditQueue()) return null;
   const account = currentAccountId();
   const loc = account ? location(account, mediaId) : null;
   if (loc?.kind !== 'queue' || !loc.song || loc.position === undefined) return null;

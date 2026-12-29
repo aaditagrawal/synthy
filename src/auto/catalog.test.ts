@@ -7,6 +7,7 @@ import { migrate } from '../db/schema';
 import { runSync } from '../db/syncEngine';
 import { createBunDb } from '../db/testing/bunSqlite';
 import { fakeClient, makeLibrary } from '../db/testing/fakeServer';
+import { useDevices } from '../player/outputs';
 import { usePlayerStore } from '../player/store';
 import { browse, getItem, onMissingCarArtwork, queueTarget, resolvePlayback, resumeItem, search, type CarItem } from './catalog';
 
@@ -339,6 +340,14 @@ test('Home offers shuffle shortcuts, recent listening and Up next', async () => 
     expect(upNext[0].subtitle?.startsWith('Now playing')).toBe(true);
     expect(queueTarget(upNext[1].id)).toBe(2);
     expect(await getItem(upNext[1].id)).toMatchObject({ id: upNext[1].id, playable: true });
+    // A saved local row must never become a skip to that index on a different output.
+    useDevices.setState({ remote: true });
+    expect((await browse(home.id, 0, 100)).some(item => item.title === 'Up next')).toBe(false);
+    expect(await browse(items[2].id, 0, 100)).toEqual([]);
+    expect(queueTarget(upNext[1].id)).toBeNull();
+    expect(await getItem(upNext[1].id)).toBeNull();
+    useDevices.setState({ remote: false });
+    expect(queueTarget(upNext[1].id)).toBe(2);
     // Replacing a queue with the same songs still creates new occurrences.
     usePlayerStore.setState({ queue: ['s4', 's1', 's9'].map((songId, i) => ({ occurrenceId: 'new' + i, songId })) });
     expect(queueTarget(upNext[1].id)).toBeNull();
@@ -347,6 +356,7 @@ test('Home offers shuffle shortcuts, recent listening and Up next', async () => 
     expect(queueTarget(upNext[1].id)).toBeNull();
     expect(await resolvePlayback({ mediaId: upNext[1].id })).toBeNull();
   } finally {
+    useDevices.setState({ remote: false });
     usePlayerStore.setState({ queue: [], index: -1 });
   }
 });

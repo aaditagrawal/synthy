@@ -14,6 +14,7 @@ export interface SongActionContext {
   playlistIndex?: number;
   /** Opened from this queue slot (enables "Remove from queue"). */
   queueIndex?: number;
+  queueOccurrenceId?: string;
   /** Context used by "Start radio" / play actions ("Playing from …"). */
   context?: PlayContext;
   /** Hide navigation that would lead back to the current screen. */

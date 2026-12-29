@@ -15,6 +15,7 @@ import { useHasMiniPlayer } from '@/features/chrome/useMiniPlayer';
 import { openAlbum, openBrowse, openDownloads, openPlaylist } from '@/features/library/nav';
 import type { MixPreset } from '@/mixes';
 import { player, usePlayerStore, type PlayContext } from '@/player';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import { useSession } from '@/state/session';
 import { useSettings } from '@/state/settings';
 import { showToast, useUi } from '@/state/ui';
@@ -77,10 +78,13 @@ async function playMixCard(preset: MixPreset, setBusy: (id: string | null) => vo
  * session starts unless something else took over while it loaded (then the player's own guard already won).
  */
 async function resumeSessionCard(id: string, setBusy: (id: string | null) => void): Promise<void> {
+  const version = useDevices.getState().outputVersion;
+  if (!canEditQueue(version)) return;
   setBusy(id);
   try {
     const session = usePlayerStore.getState().recentSessions.find((r) => r.id === id);
     await player.resumeQueueSession(id);
+    if (!canEditQueue(version)) return;
     const s = usePlayerStore.getState();
     const loaded = { head: s.queue[0]?.occurrenceId ?? null, length: s.queue.length, title: s.context?.title ?? 'Queue' };
     if (session && isLoadedSession(session, loaded) && !s.playIntent && !s.liveStream) player.play();
@@ -190,7 +194,8 @@ export function HomeScreen() {
     [currentId, isPlaying, busyMix, busySession, onPlayDaily, onPlayMix, onResumeSession, home.items],
   );
 
-  const banner = remote.banner;
+  const controlling = useDevices(s => s.remote);
+  const banner = controlling ? null : remote.banner;
   const header = (
     <View style={{ paddingTop: insets.top }}>
       <HomeHeader

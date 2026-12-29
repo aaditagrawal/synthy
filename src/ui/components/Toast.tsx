@@ -6,6 +6,7 @@ import { memo, useEffect } from 'react';
 import { AccessibilityInfo, Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { Easing, FadeInUp, FadeOutUp, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { FullWindowOverlay } from 'react-native-screens';
 
 import { useUi, type ToastKind } from '@/state/ui';
 
@@ -96,7 +97,7 @@ function ToastHostImpl({ topOffset = spacing.sm }: ToastHostProps) {
   }, [id, message]);
 
   const action = toast?.action;
-  return (
+  const content = (
     <View collapsable={false} pointerEvents={toast ? "box-none" : "none"} style={[styles.host, { top: insets.top + topOffset }]}>
       {toast && <Animated.View
         key={toast.id}
@@ -122,6 +123,12 @@ function ToastHostImpl({ topOffset = spacing.sm }: ToastHostProps) {
       </Animated.View>}
     </View>
   );
+  // Now Playing is presented above the root stack on iOS. Keep errors visible
+  // over that native modal without trapping VoiceOver on the toast.
+  if (Platform.OS === 'ios' && toast?.kind === 'error') {
+    return <FullWindowOverlay unstable_accessibilityContainerViewIsModal={false}>{content}</FullWindowOverlay>;
+  }
+  return content;
 }
 
 export const ToastHost = memo(ToastHostImpl);

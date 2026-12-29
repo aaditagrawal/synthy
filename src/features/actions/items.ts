@@ -37,6 +37,20 @@ export interface ActionItem {
   active?: boolean;
 }
 
+export function editsQueue(key: ActionKey) {
+  return key === 'playNext' || key === 'addToQueue' || key === 'removeFromQueue';
+}
+
+export function actionsForPlayer(items: ActionItem[], remote: boolean): ActionItem[] {
+  return remote ? items.map(item => editsQueue(item.key) ? { ...item, disabled: true, hint: 'Shared queue' } : item) : items;
+}
+
+export function queuedMessage(count: number, next: boolean) {
+  if (!Number.isInteger(count) || count <= 0) return null;
+  if (next) return count === 1 ? 'Playing next' : `${count} songs playing next`;
+  return count === 1 ? 'Added to queue' : `Added ${count} songs to queue`;
+}
+
 export type DownloadStatusLike = 'queued' | 'downloading' | 'ready' | 'failed' | 'cancelled' | 'paused' | null;
 
 export interface SongActionState {

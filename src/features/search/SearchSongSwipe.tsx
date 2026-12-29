@@ -4,8 +4,8 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { notify } from '@/features/actions/notify';
-import { player } from '@/player';
+import { queueSongs } from '@/features/actions/runners';
+import { canEditQueue, useDevices } from '@/player/outputs';
 import { haptics } from '@/ui/haptics';
 import { Icon } from '@/ui/icons';
 import { colors } from '@/ui/tokens';
@@ -13,14 +13,18 @@ import { colors } from '@/ui/tokens';
 const COMMIT_DISTANCE = 64;
 const MAX_REVEAL = 84;
 
-function queueSong(id: string, next: boolean) {
-  if (next) player.playNext([id]);
-  else player.addToQueue([id]);
-  haptics.selection();
-  notify(next ? 'Playing next' : 'Added to queue');
+function queueSong(id: string, next: boolean, version: number) {
+  if (canEditQueue(version) && queueSongs([id], next)) haptics.selection();
 }
 
-export function SearchSongSwipe({ id, children }: { id: string; children: ReactNode }) {
+type SwipeProps = { id: string; children: ReactNode };
+
+export function SearchSongSwipe(props: SwipeProps) {
+  const version = useDevices(s => s.remote ? null : s.outputVersion);
+  return version === null ? props.children : <LocalSwipe key={version} {...props} version={version} />;
+}
+
+function LocalSwipe({ id, children, version }: SwipeProps & { version: number }) {
   const offset = useSharedValue(0);
   const pan = Gesture.Pan()
     .activeOffsetX([-16, 16])
@@ -30,7 +34,7 @@ export function SearchSongSwipe({ id, children }: { id: string; children: ReactN
     })
     .onEnd(({ translationX }, success) => {
       if (success && Math.abs(translationX) >= COMMIT_DISTANCE) {
-        scheduleOnRN(queueSong, id, translationX > 0);
+        scheduleOnRN(queueSong, id, translationX > 0, version);
       }
     })
     .onFinalize(() => {
