@@ -8,7 +8,7 @@ import { useThemeGradients } from '@/ui/theme';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -31,6 +31,8 @@ import { coverSwipeDirection, playingFromLabel } from './np-logic';
 import { PlayerSeek } from './PlayerSeek';
 import { PlaybackWaitLabel } from './PlaybackWaitLabel';
 import { QualitySheet } from './QualitySheet';
+import { DevicesPanel } from './DevicesPanel';
+import { useDevices } from '@/player/outputs';
 import { QueueSleepSheet } from './QueueSheets';
 import { SecondaryRow } from './SecondaryRow';
 import { Transport } from './Transport';
@@ -243,12 +245,13 @@ export function NowPlayingScreen() {
   const s = scaleFor(width);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
+  const remote = useDevices(state => state.remote);
   const [sleepOpen, setSleepOpen] = useState(false);
   const liveName = usePlayerStore((s) => s.liveStream?.name ?? '');
 
   // The lyrics / quality sheets render inside this screen (not in a native Modal), so Android back
   // closes the open sheet first instead of dismissing the whole player.
-  const sheetOpen = lyricsOpen || qualityOpen || sleepOpen;
+  const sheetOpen = (!remote || live) && (lyricsOpen || qualityOpen || sleepOpen);
   useEffect(() => {
     if (!sheetOpen) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -282,6 +285,16 @@ export function NowPlayingScreen() {
       }
     });
   const pageStyle = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }));
+
+  if (remote && !live) return (
+    <View style={[styles.root, { paddingTop: insets.top + 6 }]}>
+      <GlowBackground variant="player" />
+      <Header />
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 12, paddingBottom: insets.bottom + 26 }}>
+        <DevicesPanel />
+      </ScrollView>
+    </View>
+  );
 
   return (
     <View style={styles.root}>

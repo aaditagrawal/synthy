@@ -2,7 +2,9 @@
 // (Downloaded / Original / Transcoded), the file's facts, the connection and the output.
 
 import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { DevicesPanel } from './DevicesPanel';
+import { useDevices } from '@/player/outputs';
 
 import { isSubsonicError } from '@/api/errors';
 import { downloads } from '@/downloads/manager';
@@ -40,7 +42,8 @@ function probeJukebox(accountId: string): Promise<boolean> {
   return p;
 }
 
-export function QualitySheet({ visible, onClose }: { visible: boolean; onClose(): void }) {
+export function QualitySheet({ visible, onClose, modal = false }: { visible: boolean; onClose(): void; modal?: boolean }) {
+  const remote = useDevices(s => s.remote);
   const current = usePlayerStore((s) => s.current);
   const played = usePlayerStore((s) => s.quality);
   const liveStream = usePlayerStore((s) => s.liveStream);
@@ -74,8 +77,10 @@ export function QualitySheet({ visible, onClose }: { visible: boolean; onClose()
     : null;
 
   return (
-    <OverlaySheet visible={visible} onClose={onClose} sheetStyle={styles.sheet} accessibilityLabel="Playback quality">
-      <View style={styles.body}>
+    <OverlaySheet visible={visible} modal={modal} onClose={onClose} sheetStyle={styles.sheet} accessibilityLabel="Devices and playback quality">
+      <ScrollView contentContainerStyle={styles.body}>
+        {!liveStream && <DevicesPanel />}
+        {(!remote || liveStream) && <>
         <Text style={styles.title}>{liveStream ? 'Internet radio' : (info?.source ?? 'Nothing playing')}</Text>
         {liveStream ? (
           <Text style={styles.headline}>{liveStream.name}</Text>
@@ -107,7 +112,8 @@ export function QualitySheet({ visible, onClose }: { visible: boolean; onClose()
             speakers and is controlled from Navidrome.
           </Text>
         ) : null}
-      </View>
+        </>}
+      </ScrollView>
     </OverlaySheet>
   );
 }

@@ -6,6 +6,7 @@ import type { RadioSeed } from '../mixes/radio';
 import type { PlayContext, RemoteQueueOffer } from './types';
 
 export const player = {
+  setDevices: (enabled: boolean) => controller.setDevices(enabled),
   reserveIntent: (): number => controller.reserveIntent(),
   isIntentCurrent: (token: number): boolean => controller.isIntentCurrent(token),
   /** Audio mode, restore the persisted queue (paused), flush the scrobble outbox, check the server queue. */

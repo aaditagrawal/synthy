@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
 import { useNetwork } from '@/downloads/network';
+import { QualitySheet } from '@/features/player/QualitySheet';
 import { player, usePlaybackQualityInfo, useSleepTimer } from '@/player';
 import { useSettings, type QualityPreset, type ReplayGainMode } from '@/state/settings';
 import { showToast } from '@/state/ui';
@@ -197,8 +198,13 @@ function SleepTimerGroup() {
 }
 
 export default function PlaybackSection() {
+  const [open, setOpen] = useState(false);
   return (
     <>
+      <SettingsGroup title="Output">
+        <SettingsRow label="Devices" icon="speaker" description="Move playback or play together" onPress={() => setOpen(true)} testID="settings-devices" />
+      </SettingsGroup>
+      <QualitySheet modal visible={open} onClose={() => setOpen(false)} />
       <StreamQualityGroup />
       <PlaybackGroup />
       <SoundGroup />

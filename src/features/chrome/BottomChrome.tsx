@@ -4,7 +4,10 @@
  * gallery, playlist picker) and while a full-screen sheet holds a chrome lock.
  */
 import { router, usePathname, useSegments } from 'expo-router';
-import { memo, useCallback, useEffect } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
+import { QualitySheet } from '@/features/player/QualitySheet';
+import { useDevices } from '@/player/outputs';
+import { outputLabel } from '@/player/devices';
 import { StyleSheet } from 'react-native';
 import { Easing, useSharedValue, withTiming } from 'react-native-reanimated';
 
@@ -37,6 +40,9 @@ function openPlayer(): void {
 
 /** The progress bar consumes a shared value so playback ticks skip React and the artwork hooks. */
 const NowPlayingMini = memo(function NowPlayingMini() {
+  const remote = useDevices(s => s.remote ? s.live : null);
+  const [open, setOpen] = useState(false);
+  const devices = () => setOpen(true);
   const song = usePlayerStore((s) => s.current);
   const playIntent = usePlayerStore((s) => s.playIntent);
   const audible = usePlayerStore((s) => s.isPlaying);
@@ -53,9 +59,23 @@ const NowPlayingMini = memo(function NowPlayingMini() {
     });
   }, [progress, durationSec, song?.id]);
   const cover = useCoverSource(song?.coverArt, MINI_PLAYER_ART_SIZE);
+  const sheet = <QualitySheet visible={open} onClose={() => setOpen(false)} modal />;
+  if (remote) return (
+    <>
+      <MiniPlayer
+        title={remote.title || 'Loading track…'} status={outputLabel(remote)}
+        artwork={<GradientView name="avatar" style={styles.stationArt}><Icon name="speaker" size={22} color={colors.text} /></GradientView>}
+        progress={remote.duration ? remote.position / remote.duration : 0}
+        playing={remote.playing} onPress={devices} onDevices={devices} onPlayPause={player.toggle}
+        onNext={player.next} testID="mini-player-remote" />
+      {sheet}
+    </>
+  );
   if (!song) return null;
   return (
+    <>
     <MiniPlayer
+      onDevices={devices}
       title={song.title}
       artist={song.displayArtist || song.artist || undefined}
       coverUri={cover.uri}
@@ -74,6 +94,8 @@ const NowPlayingMini = memo(function NowPlayingMini() {
       nextDisabled={!hasNext}
       testID="mini-player"
     />
+    {sheet}
+    </>
   );
 });
 
@@ -126,6 +148,7 @@ export const BottomChrome = memo(function BottomChrome() {
   const locked = useUi((s) => s.chromeLocks > 0);
   const lastTab = useUi((s) => s.lastTab);
   const hasSong = usePlayerStore((s) => s.current !== null);
+  const remote = useDevices(s => s.remote);
   const live = usePlayerStore((s) => s.liveStream !== null);
 
   const tabRoot = tabForPath(pathname);
@@ -145,7 +168,7 @@ export const BottomChrome = memo(function BottomChrome() {
       hidden={locked || !visibility.tabBar}
       // The song mini player's progress line is the seam; the live variant has none, so it keeps the hairline.
       separator={live}
-      miniPlayer={!visibility.miniPlayer ? null : live ? <LiveNowPlaying /> : hasSong ? <NowPlayingMini /> : null}
+      miniPlayer={!visibility.miniPlayer ? null : live ? <LiveNowPlaying /> : hasSong || remote ? <NowPlayingMini /> : null}
       tabBar={<FloatingTabBar activeTab={activeTab(pathname, lastTab)} onPress={onTab} testID="tab-bar" />}
     />
   );

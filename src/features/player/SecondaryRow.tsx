@@ -196,7 +196,7 @@ function SecondaryRowImpl({ onQuality, onLyrics, onSleep }: SecondaryRowProps) {
           hitSlop={SIDE_SLOP}
           style={[themedStyles.icon, themedStyles.iconLeft]}
           accessibilityRole="button"
-          accessibilityLabel="Playback quality and output"
+          accessibilityLabel="Devices and playback quality"
         >
           <Icon name="speaker" size={20} color={PLAYER_COLORS.iconSoft} />
         </Pressable>

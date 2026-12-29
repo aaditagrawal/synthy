@@ -40,6 +40,7 @@ export interface MiniPlayerProps {
   onPress?: () => void;
   onLongPress?: () => void;
   onPlayPause?: () => void;
+  onDevices?: () => void;
   /** Overrides the play/pause label ("Play" / "Pause"). */
   playPauseLabel?: string;
   /** Trailing control (default: Next). `onNext` fires it. */
@@ -72,6 +73,7 @@ function MiniPlayerImpl({
   onPress,
   onLongPress,
   onPlayPause,
+  onDevices,
   playPauseLabel,
   onNext,
   nextDisabled = false,
@@ -134,6 +136,7 @@ function MiniPlayerImpl({
           </View>
         </Touchable>
         <View style={styles.controls}>
+          {onDevices && <TransportButton icon="speaker" accessibilityLabel="Devices" onPress={onDevices} size={CONTROL_GLYPH} boxSize={metrics.hitSlop} filled={false} />}
           <PlayPauseButton
             playing={playing}
             buffering={buffering}

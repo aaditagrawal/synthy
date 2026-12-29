@@ -20,6 +20,12 @@ A big music library should be easy to search, and a spotty connection shouldn't 
 
 Open Synthy and enter your server address, or try the Navidrome demo.
 
+## Devices
+
+Open the speaker button in Now Playing or choose **Devices** under playback settings. Select **Enable on this device** on each player signed in with the same account. Choose a device to move the current queue, or tap **+** to try group playback. The current player keeps the sound until the destination confirms playback.
+
+The optional Devices service must be available on the same HTTPS server at `/__connect/v1/capabilities`. Devices is off by default. Regular Navidrome and OpenSubsonic playback still works without it. Each output fetches its own stream. Keep the receiving app open when transferring. Bluetooth, background restrictions and buffering may affect group timing.
+
 ## Develop
 
 Synthy uses Expo SDK 58, React Native, and Bun. Run `bun install --frozen-lockfile`, then `bun run android` with an Android SDK and a device or emulator.

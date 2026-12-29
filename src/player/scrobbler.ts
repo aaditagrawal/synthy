@@ -14,6 +14,7 @@ import { isOfflineNow } from '../downloads/network';
 import { getClientOrNull } from '../state/session';
 import { useSettings } from '../state/settings';
 import { recordOccurrenceEnd } from './history';
+import { canReportPlayback, sharedPlayback } from './outputs';
 import type { PersistedPlaySession } from './persist';
 import { AudibleClock, finalDelivery, OUTBOX_MAX_AGE_MS, outboxRetryDelayMs, qualifies, type EndReason } from './scrobbleRules';
 
@@ -111,11 +112,13 @@ export class Scrobbler {
   tick(now: number, audible: boolean, positionSec: number, rate: number): void {
     const s = this.s;
     if (!s) return;
+    if (!canReportPlayback()) { s.clock.pauseGap(); return; }
     s.rate = rate;
     s.clock.tick(now, audible, rate);
     if (audible && s.startedAt === null) this.firstAudible(s, now, positionSec);
     else if (audible && s.path === 'report' && !s.startingSent && s.startedAt !== null) this.sendStarting(s, positionSec);
-    if (s.path === 'outbox' && !s.queued && !s.enqueueing && qualifies(s.clock.listenedMs, s.durationMs)) {
+    if ((s.path === 'outbox' || (s.path === 'report' && sharedPlayback()?.live?.owner)) &&
+        !s.queued && !s.enqueueing && qualifies(s.clock.listenedMs, s.durationMs)) {
       void this.enqueue(s);
     }
   }
@@ -125,7 +128,7 @@ export class Scrobbler {
     const s = this.s;
     if (!s) return;
     if (!audible) s.clock.pauseGap();
-    if (s.path !== 'report' || !s.startingSent) return;
+    if (!canReportPlayback() || s.path !== 'report' || !s.startingSent) return;
     const state = audible ? 'playing' : 'paused';
     if (!force && s.lastState === state) return;
     s.lastState = state;
@@ -156,7 +159,7 @@ export class Scrobbler {
       reason,
       sourceFailed: s.sourceFailed,
     });
-    if (!this.isCurrentAccount(s) || s.path === 'off' || s.startedAt === null || !useSettings.getState().sendPlayReports) return history;
+    if (!canReportPlayback() || !this.isCurrentAccount(s) || s.path === 'off' || s.startedAt === null || !useSettings.getState().sendPlayReports) return history;
     const delivery = finalDelivery({
       path: s.path === 'report' && s.startingSent ? 'report' : 'outbox',
       listenedMs,
@@ -166,7 +169,11 @@ export class Scrobbler {
     });
     let completion: Promise<void> = Promise.resolve();
     if (delivery.stopped) {
-      const ignore = delivery.stopped.ignoreScrobble;
+      // During shared playback the account-wide claim gates the one durable
+      // submission. Timeline reports must not independently count a stopped item.
+      const shared = !!sharedPlayback()?.live?.owner;
+      const ignore = shared || delivery.stopped.ignoreScrobble;
+      if (shared && !delivery.stopped.ignoreScrobble && !s.queued) void this.enqueue(s);
       s.stopSent = true;
       // Reserve stopped's place before yielding to history I/O. The next track's starting report
       // must never arrive first, or Navidrome ignores this track's stopped report.
@@ -232,7 +239,7 @@ export class Scrobbler {
   private report(s: Session, state: 'starting' | 'playing' | 'paused' | 'stopped', positionSec: number, ignoreScrobble = false): Promise<boolean> {
     const client = getClientOrNull();
     const run = async (): Promise<boolean> => {
-      if (!client || !this.isCurrentAccount(s) || !useSettings.getState().sendPlayReports || s.path !== 'report') return false;
+      if (!canReportPlayback() || !client || !this.isCurrentAccount(s) || !useSettings.getState().sendPlayReports || s.path !== 'report') return false;
       if (isOfflineNow()) {
         this.fallBackToOutbox(s);
         return false;
@@ -273,8 +280,14 @@ export class Scrobbler {
   private async enqueue(s: Session): Promise<void> {
     if (!this.isCurrentAccount(s) || !useSettings.getState().sendPlayReports || s.queued || s.enqueueing || s.startedAt === null
       || !hasDb() || currentAccountId() !== s.accountId) return;
+    if (!canReportPlayback()) return;
     s.enqueueing = true;
     try {
+      const shared = sharedPlayback();
+      if (shared?.live?.owner) {
+        if (shared.live.counted) { s.queued = true; return; }
+        if (!await shared.claim(s.songId) || !this.isCurrentAccount(s) || !canReportPlayback()) return;
+      }
       await enqueueOutbox<ScrobblePayload>({
         id: `${KIND}:${s.occurrenceId}:${s.startedAt}`,
         kind: KIND,

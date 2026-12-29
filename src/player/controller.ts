@@ -14,6 +14,9 @@ import { AppState, Platform, type AppStateStatus } from 'react-native';
 
 import { friendlyMessage, isAbortError, isTransient, redact } from '../api/errors';
 import { CLIENT_NAME } from '../api/urls';
+import { platformFetch } from '../api/platformFetch';
+import { Devices, queueFields, type LocalQueue } from './devices';
+import { bindDevices, canReportPlayback, sharedPlayback, useDevices } from './outputs';
 import { OfflineError } from '../api/networkPolicy';
 import { guardedFetch } from '../api/transport';
 import type { Account, Song } from '../api/types';
@@ -183,6 +186,87 @@ class PlaybackController {
   private subscriptionsInstalled = false;
   private sleepTimeout: ReturnType<typeof setTimeout> | null = null;
 
+  private deviceIdentity = '';
+  private deviceGain = 1;
+  private deviceItems: QueueItem[] | null = null;
+  private deviceIds = '';
+
+  setDevices(enabled: boolean) {
+    const account = getAccount();
+    if (!account) return;
+    const key = 'devices:v1:' + account.id;
+    if (enabled) kv.setSync(key, '1');
+    else kv.removeSync(key);
+    this.refreshDevices(true);
+  }
+
+  private refreshDevices(force = false) {
+    const account = getAccount();
+    const eligible = account && account.id === this.accountId && kv.getSync('devices:v1:' + account.id) === '1'
+      && !useSettings.getState().offlineMode;
+    const identity = eligible ? JSON.stringify([account.id, account.baseUrl, account.token, account.salt]) : '';
+    if (!force && this.deviceIdentity === identity) return;
+    this.deviceIdentity = identity;
+    bindDevices(null);
+    if (!eligible) return;
+    const client = new Devices({
+      base: account.baseUrl, username: account.username, token: account.token, salt: account.salt,
+      name: 'Synthy', app: Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'web' ? 'Web' : 'Android',
+    }, {
+      snapshot: () => this.deviceSnapshot(),
+      volume: () => Math.round(this.deviceGain * 100),
+      setVolume: level => { this.deviceGain = level / 100; this.applyVolume(); },
+      available: () => !this.live && !this.intent && !isOfflineNow(),
+      load: async (q, current) => {
+        const songIds = q.queue.split(',');
+        const id = songIds[q.index];
+        if (!id || !current()) throw Error('No selection');
+        await this.rows.ensure([id], { network: true });
+        if (!current() || sharedPlayback() !== client || getAccount()?.id !== account.id) return;
+        if (!this.rows.get(id)) throw Error('Track unavailable');
+        this.model = Q.setRepeat(this.model, q.repeat === 'all' || q.repeat === 'one' ? q.repeat : 'off');
+        this.rate = clamp(q.rate, MIN_RATE, MAX_RATE);
+        this.acceptRemoteQueue({ songIds, index: q.index, positionSec: q.position / 1000, changedAt: '', changedBy: 'Devices' }, true);
+        await this.requestRebuild();
+        if (current() && (!this.loaded || Q.current(this.model)?.songId !== id)) throw Error('Could not load the shared track');
+      },
+      run: playing => { if (playing) this.playHere(); else this.pauseHere(); },
+      seek: ms => this.seekHere(ms / 1000),
+      rate: rate => { if (this.pl) this.pl.playbackRate = rate; },
+      present: view => { if (sharedPlayback() === client) useDevices.setState(view); },
+    }, platformFetch);
+    bindDevices(client);
+  }
+
+  private deviceSnapshot(): LocalQueue | null {
+    const cur = Q.current(this.model);
+    if (!cur || this.live) return null;
+    const row = this.currentRow();
+    if (this.deviceItems !== this.model.items) {
+      this.deviceItems = this.model.items;
+      this.deviceIds = this.model.items.map(i => i.songId).join(',');
+    }
+    const pl = this.pl;
+    const slot = this.mirror[this.nativeCur];
+    const ready = !!pl && this.loaded && pl.isLoaded && !pl.isBuffering && !this.nativeBroken &&
+      !this.rebuildPending && this.pendingSeekSec === null && slot?.occurrenceId === cur.occurrenceId;
+    const seconds = ready ? pl.currentTime + (slot?.offsetSec ?? 0) : this.positionSec;
+    return {
+      queue: this.deviceIds, index: this.model.index, title: row?.title ?? '', artist: row?.displayArtist || row?.artist || '',
+      playing: ready ? pl.playing : this.audible, position: Math.round(seconds * 1000),
+      duration: Math.round(this.durationSec() * 1000), rate: this.rate, repeat: this.model.repeat, ready,
+      counted: this.scrobbler.snapshot()?.queued ?? false,
+    };
+  }
+
+  private remoteCommand(op: string, fields: Record<string, number> = {}) {
+    const client = sharedPlayback();
+    if (this.live || !client?.controller) return false;
+    void client.command(op, fields);
+    return true;
+  }
+
+
   constructor() {
     this.scrobbler.onChange = () => this.persistSoon();
   }
@@ -229,12 +313,16 @@ class PlaybackController {
     useArtworkStore.subscribe(() => this.updateLockScreen());
 
     useSession.subscribe((s, prev) => {
-      if (s.account !== prev.account) this.cancelPreloading();
+      if (s.account !== prev.account) {
+        this.cancelPreloading();
+        if (s.account?.id === prev.account?.id) this.refreshDevices();
+      }
       if (s.account?.id !== prev.account?.id || s.account?.baseUrl !== prev.account?.baseUrl) void this.onAccountChanged(s.account);
     });
 
     useSettings.subscribe((s, prev) => {
       if (s.offlineMode && !prev.offlineMode) this.enforceOffline();
+      if (s.offlineMode !== prev.offlineMode) this.refreshDevices();
       if (!s.offlineMode && prev.offlineMode) {
         void this.scrobbler.flush();
         this.syncQueueSoon(1_000);
@@ -469,6 +557,11 @@ class PlaybackController {
     // Same-id re-login may update transport credentials; the media verifier handles that session boundary.
     if ((account?.id ?? null) === this.accountId) return this.accountReady;
     this.persistNow();
+    this.deviceIdentity = '';
+    this.deviceItems = null;
+    this.deviceGain = 1;
+    this.deviceIds = '';
+    bindDevices(null);
     this.cancelPreloading();
     this.gen++;
     this.invalidateAutoplay();
@@ -505,6 +598,7 @@ class PlaybackController {
       await this.restore();
       if (id !== this.accountId) return;
       this.publish();
+      this.refreshDevices();
       void whenDbReady().then(() => id === this.accountId ? this.scrobbler.flush() : undefined);
     })();
     return this.accountReady;
@@ -539,6 +633,18 @@ class PlaybackController {
   async playSongs(songIds: string[], startIndex?: number, ctx?: PlayContext, opts?: { shuffle?: boolean; startPaused?: boolean }): Promise<void> {
     const ids = songIds.filter((id) => typeof id === 'string' && id.length > 0);
     if (ids.length === 0) return;
+    const remote = sharedPlayback();
+    if (remote?.controller) {
+      const planned = Q.createQueue(ids, { startIndex, shuffle: opts?.shuffle ?? false, repeat: this.model.repeat }, this.newId);
+      const selection = planned.items[planned.index];
+      const row = selection && this.rows.get(selection.songId);
+      await remote.command('replace', queueFields({
+        queue: planned.items.map(s => s.songId).join(','), index: planned.index, position: 0,
+        title: row?.title ?? '', artist: row?.displayArtist || row?.artist || '', duration: (row?.duration ?? 0) * 1000,
+        playing: !opts?.startPaused, rate: 1, repeat: planned.repeat,
+      }));
+      return;
+    }
     this.snapshotQueue();
     this.stopLive();
     this.syncNativeIndex();
@@ -611,6 +717,10 @@ class PlaybackController {
   }
 
   play(): void {
+    if (!this.remoteCommand('play')) this.playHere();
+  }
+
+  private playHere(): void {
     this.cancelPreloading();
     this.gen++;
     if (this.live) {
@@ -644,6 +754,10 @@ class PlaybackController {
   }
 
   pause(): void {
+    if (!this.remoteCommand('pause')) this.pauseHere();
+  }
+
+  private pauseHere(): void {
     this.cancelPreloading();
     this.gen++;
     if (this.live) {
@@ -682,11 +796,13 @@ class PlaybackController {
   }
 
   toggle(): void {
+    if (this.remoteCommand(sharedPlayback()?.live?.playing ? 'pause' : 'play')) return;
     if (this.live ? this.live.intent : this.intent) this.pause();
     else this.play();
   }
 
   next(): void {
+    if (this.remoteCommand('next')) return;
     if (this.model.index < 0) return;
     this.stopLive();
     this.syncNativeIndex();
@@ -714,6 +830,7 @@ class PlaybackController {
 
   /** Restarts the track when past 3 s, otherwise goes to the previous item (a.13.5). */
   previous(): void {
+    if (this.remoteCommand('previous')) return;
     if (this.model.index < 0) return;
     this.stopLive();
     this.syncNativeIndex();
@@ -735,6 +852,7 @@ class PlaybackController {
 
   /** Plays the queue item at `index` (tapping a row in Up Next). */
   skipTo(index: number): void {
+    if (this.remoteCommand('skip', { index })) return;
     if (!Number.isInteger(index) || index < 0 || index >= this.model.items.length) return;
     this.stopLive();
     this.syncNativeIndex();
@@ -753,6 +871,11 @@ class PlaybackController {
   }
 
   async seekTo(sec: number): Promise<void> {
+    if (this.remoteCommand('seek', { position: Math.max(0, Math.round(sec * 1000)) })) return;
+    await this.seekHere(sec);
+  }
+
+  private async seekHere(sec: number): Promise<void> {
     if (this.live || this.model.index < 0) return;
     this.cancelPreloading();
     this.gen++;
@@ -1157,7 +1280,7 @@ class PlaybackController {
   }
 
   /** Loads a remote queue paused at its saved position ("Continue from …"). */
-  acceptRemoteQueue(offer: RemoteQueueOffer): void {
+  acceptRemoteQueue(offer: RemoteQueueOffer, devices = false): void {
     if (offer.songIds.length === 0) return;
     this.snapshotQueue();
     this.stopLive();
@@ -1180,7 +1303,7 @@ class PlaybackController {
     this.beginCurrent();
     this.publish({ remoteOffer: null });
     this.persistNow();
-    void this.rows.ensure(offer.songIds.slice(0, 50), { network: true }).then(() => this.publish());
+    if (!devices) void this.rows.ensure(offer.songIds.slice(0, 50), { network: true }).then(() => this.publish());
   }
 
   dismissRemoteQueue(): void {
@@ -2073,7 +2196,7 @@ class PlaybackController {
     const pl = this.pl;
     if (!pl) return;
     const row = this.currentRow();
-    const v = replayGainVolume(row?.replayGain, useSettings.getState().replayGain) * sleepFadeFactor(this.sleep, Date.now());
+    const v = this.deviceGain * replayGainVolume(row?.replayGain, useSettings.getState().replayGain) * sleepFadeFactor(this.sleep, Date.now());
     if (Math.abs(v - this.volume) < 0.002) return;
     this.volume = v;
     try {
@@ -2401,6 +2524,7 @@ class PlaybackController {
   }
 
   private async saveQueueNow(): Promise<void> {
+    if (!canReportPlayback()) return;
     const client = getClientOrNull();
     const accountId = this.accountId;
     const changedAt = this.changedAt;
