@@ -1,49 +1,43 @@
 # Synthy
 
-<img align="right" src="docs/screenshots/library-sync.png" width="215" alt="Synthy on Android showing library sync, cache controls and server scans">
+Synthy plays music from your Navidrome or OpenSubsonic server on Android. Turn a favorite track into a mix, save it for the train and keep listening when the signal drops.
 
-Synthy is an Android music player for Navidrome and other OpenSubsonic servers. It keeps a searchable index on your phone. Download an album or playlist before a trip and it will play even when you lose signal.
+[Download the latest Android release](https://github.com/aaditagrawal/synthy/releases/latest) · [Add to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.aaditagrawal.beatly%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Faaditagrawal%2Fsynthy%22%2C%22author%22%3A%22aaditagrawal%22%2C%22name%22%3A%22Synthy%22%7D)
 
-[Download the APK](https://github.com/aaditagrawal/synthy/releases/latest) · [Add to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.aaditagrawal.beatly%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Faaditagrawal%2Fsynthy%22%2C%22author%22%3A%22aaditagrawal%22%2C%22name%22%3A%22Synthy%22%7D)
+Sign in with your server address, username and password, or choose **Try the demo server** on the welcome screen.
 
-Open Synthy and sign in with your server address, username and password. You can also choose **Try the demo server** on the welcome screen.
+<img align="right" src="docs/screenshots/library-sync.png" width="205" alt="Library settings in Synthy showing sync status, cache controls and server scans">
 
-## Listening
+## Take your favorites offline
 
-- Search for a song, build a mix or start a radio station.
-- Play albums gaplessly, follow synced lyrics and use Android Auto.
-- Set different streaming quality for Wi-Fi and mobile data.
-- Open **Settings → Library** to sync or clear cached covers and details. Your downloaded music stays on the phone.
+Synthy keeps a searchable catalog on your phone. You can search by an artist’s initials, and a typo in a song title can still get you to the right track.
+
+- Choose **Download** on an album or playlist to save the tracks.
+- In **Settings → Downloads**, turn on **Download liked songs**. Each time you tap the heart, Synthy adds that song to your downloads. Choose **Wi-Fi only** to save mobile data.
+- Once your songs are ready, switch on **Settings → Library → Offline mode**. Streaming and sync pause, and mixes draw only from the songs on your phone.
+
+## Make a mix you can come back to
+
+Try **Mixes → Tune mix → Rediscover** for songs you last played over a week ago. Pick 20, 50 or 100 songs, then narrow the selection to a genre or decade under **More options**. The preview tells you when you last heard each song.
+
+Choose **Save as playlist** to keep those picks, or **Save settings as a mix** to get a fresh selection each time. To build around the song playing now, switch to **Similar** and tap **Use current song**.
+
+Rediscover uses your listening history. You can turn on **Personalized mixes** in **Settings → Listening** independently of **Send play reports**.
 
 <br clear="right">
 
-**Spatial stereo** is off by default. In **Settings → Playback → Sound**, choose **Auto** to follow the audio output or pick **Speakers** or **Headphones**. Mono and multichannel audio pass through unchanged.
+## Jump to a lyric
 
-**Devices** lets you move playback or listen on several players signed in to the same account. Enable it on each player, then open **Devices** in Now Playing. Tap a player to transfer playback or **Add** to listen together. Keep the receiving app open during a transfer. On Android, the volume buttons can adjust a single connected remote player.
+Open **Lyrics** in Now Playing and tap a synced line to jump to that part of the song. **Share Lyrics** turns up to six lines into an image. For Japanese lyrics, choose **Romaji** or **Furigana**. Synthy downloads a dictionary on first use and generates the readings on your phone.
 
-This optional feature requires an HTTPS server with the Devices service at `/__connect/v1/capabilities`. Each player streams independently, so buffering and Bluetooth can affect timing. Standard playback works without the service.
+## Listen on the road or at home
 
-## Build for Android
+- **Android Auto** lets you browse and play your library from the car. Gapless playback keeps live albums continuous.
+- **Spatial stereo** is off by default. To widen the sound, open **Settings → Playback → Sound** and choose **Auto**, **Speakers** or **Headphones**. Auto follows your current output.
+- Use **Devices** to move playback or listen together. Sign in to the same account on both players and choose **Enable on this device** on each. Open **Devices** in Now Playing, then tap a player to transfer playback or **Add** to play on both.
 
-Use Bun 1.4.4, Node.js 24.3 or newer in the 24.x series, JDK 21, Android SDK Platform 37 and Build Tools 37.0.0. Set `JAVA_HOME` and `ANDROID_HOME`, then connect an Android device.
+The Devices feature requires an optional service on your HTTPS server. Keep the receiving app open during a transfer. Each player streams separately, so Bluetooth and buffering can affect timing.
 
-```sh
-bun install --frozen-lockfile
-bun run android
-```
+---
 
-The project uses Expo SDK 58 and React Native 0.88.1. Bun applies the [audio patch](patches/expo-audio@58.0.10.patch) during installation. The player needs a native build for Android Auto, spatial stereo and the volume buttons. Expo Go lacks these changes.
-
-## Check the source
-
-```sh
-bun run lint
-bun run typecheck
-bun test
-```
-
-Live tests are optional. They change playlists and playback history. Use a disposable Navidrome instance at `http://127.0.0.1:4545` and set `ND_TEST_URL`, `ND_TEST_USER` and `ND_TEST_PASSWORD` only for those tests.
-
-The Android package remains `com.aaditagrawal.beatly` so existing installs can update. Official release builds require the original signing key. Maintainers can point `BEATLY_SIGNING_PROPERTIES` at an external properties file containing `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. With [uv](https://docs.astral.sh/uv/) installed, run `scripts/build-android.sh --prebuild` in a clean checkout. Keep the key and properties file outside the repository.
-
-Synthy uses [DM Sans](assets/fonts/DMSans-OFL.txt) and [Lucide icons](https://lucide.dev/license). The app includes [notices for the Japanese reading dictionary](src/player/japaneseDictionaryNotice.ts).
+[Build from source](BUILDING.md) · [DM Sans license](assets/fonts/DMSans-OFL.txt) · [Lucide icons](https://lucide.dev/license) · [Japanese dictionary notices](src/player/japaneseDictionaryNotice.ts)
