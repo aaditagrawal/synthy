@@ -20,6 +20,12 @@ A big music library should be easy to search, and a spotty connection shouldn't 
 
 Open Synthy and enter your server address, or try the Navidrome demo.
 
+## Spatial stereo
+
+On Android, open **Settings → Playback → Sound → Spatial stereo** to widen stereo playback. It starts **Off**. Choose **Auto** to follow the active audio output, or choose **Speakers** or **Headphones** yourself. Auto uses a subtle effect for unrecognized Bluetooth devices and leaves HDMI audio alone. Mono and multichannel audio pass through unchanged.
+
+Changes apply while you listen, including to downloaded songs and live radio. Synthy saves the choice on this device across accounts. Each device keeps its own setting when you move playback or listen together.
+
 ## Devices
 
 Open the device button in Now Playing or choose **Devices** under playback settings. Select **Enable on this device** on each player signed in with the same account. Tap the mini player to see the song, seek through it or pause playback on the named output.

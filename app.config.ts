@@ -3,7 +3,7 @@ import type { ExpoConfig } from 'expo/config';
 const config: ExpoConfig = {
   name: 'Synthy',
   slug: 'synthy',
-  version: '1.1.2',
+  version: '1.2.0',
   orientation: 'portrait',
   icon: './assets/images/icon.png',
   scheme: ['synthy', 'rill', 'beatly'],
@@ -21,7 +21,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'com.aaditagrawal.beatly',
-    versionCode: 26,
+    versionCode: 28,
     adaptiveIcon: {
       backgroundColor: '#171717',
       foregroundImage: './assets/images/android-icon-foreground.png',

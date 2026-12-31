@@ -20,13 +20,15 @@ index 774d630a060c2e714c75d7eef4eb02df87ae8d9b..bfdc0117360d196b97c7ef925ba316df
    implementation 'androidx.core:core-ktx:1.15.0'
  
 diff --git a/android/src/main/java/expo/modules/audio/AudioModule.kt b/android/src/main/java/expo/modules/audio/AudioModule.kt
-index 6c81fce3dd518d3b82e3280940a001c7be84dd0a..aac8e4ab265322167247335f99c0618afa689c75 100644
+index 6c81fce3dd518d3b82e3280940a001c7be84dd0a..fa4a4a957504ff34b3db413f20f8f39957fa30c2 100644
 --- a/android/src/main/java/expo/modules/audio/AudioModule.kt
 +++ b/android/src/main/java/expo/modules/audio/AudioModule.kt
-@@ -389,6 +389,27 @@ class AudioModule : Module() {
+@@ -389,6 +389,29 @@ class AudioModule : Module() {
    @OptIn(DelicateCoroutinesApi::class)
    override fun definition() = ModuleDefinition {
      Name("ExpoAudio")
++    Function("getSpatialStereoMode") { SynthyStereo.engine(context).mode }
++    Function("setSpatialStereoMode") { mode: String -> SynthyStereo.setMode(context, mode) }
 +    Function("finishAutoRequest") { id: String, entries: String, error: Int ->
 +      expo.modules.audio.service.AutoRequests.complete(id, entries, error)
 +    }
@@ -51,7 +53,7 @@ index 6c81fce3dd518d3b82e3280940a001c7be84dd0a..aac8e4ab265322167247335f99c0618a
  
      OnCreate {
        audioManager = appContext.reactContext?.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-@@ -904,7 +925,7 @@ class AudioModule : Module() {
+@@ -904,7 +927,7 @@ class AudioModule : Module() {
              appContext,
              sources,
              updateInterval,
@@ -60,7 +62,7 @@ index 6c81fce3dd518d3b82e3280940a001c7be84dd0a..aac8e4ab265322167247335f99c0618a
            )
            playlist.loopMode = loop
            playlist.setMediaItemCreator { source ->
-@@ -947,6 +968,20 @@ class AudioModule : Module() {
+@@ -947,6 +970,20 @@ class AudioModule : Module() {
          }
        }
  
@@ -82,9 +84,18 @@ index 6c81fce3dd518d3b82e3280940a001c7be84dd0a..aac8e4ab265322167247335f99c0618a
          playlist.getSources()
        }
 diff --git a/android/src/main/java/expo/modules/audio/AudioPlayer.kt b/android/src/main/java/expo/modules/audio/AudioPlayer.kt
-index fb2d0b57fb8718df04e5c073b70837b2658f2c16..8df89580ca0f12d45ea2fb8621fb81879674bced 100644
+index fb2d0b57fb8718df04e5c073b70837b2658f2c16..0a34d5f240f12a8a82dad1e02b058b503cf60eee 100644
 --- a/android/src/main/java/expo/modules/audio/AudioPlayer.kt
 +++ b/android/src/main/java/expo/modules/audio/AudioPlayer.kt
+@@ -33,7 +33,7 @@ class AudioPlayer(
+   updateInterval: Double,
+   bufferDurationMs: Long = 0
+ ) : BaseAudioPlayer(
+-  player = ExoPlayer.Builder(context)
++  player = ExoPlayer.Builder(context, audio.spatial.SpatialRenderers(context, SynthyStereo.engine(context)))
+     .setLooper(context.mainLooper)
+     .setAudioAttributes(AudioAttributes.DEFAULT, false)
+     .setHandleAudioBecomingNoisy(true)
 @@ -66,7 +66,7 @@ class AudioPlayer(
    override var isActiveForLockScreen = false
    override var metadata: Metadata? = null
@@ -116,7 +127,7 @@ index fb2d0b57fb8718df04e5c073b70837b2658f2c16..8df89580ca0f12d45ea2fb8621fb8187
      serviceConnection.unbind()
      visualizer?.release()
 diff --git a/android/src/main/java/expo/modules/audio/AudioPlaylist.kt b/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
-index bf3f9c5e5535ddf5e98484310642aa73bd6ae86c..49245471a84d28ec3fcb072496175ec247b2df85 100644
+index bf3f9c5e5535ddf5e98484310642aa73bd6ae86c..9e424c21e33ba629428f4f9fef1d5bc07e169390 100644
 --- a/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
 +++ b/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
 @@ -7,6 +7,7 @@ import androidx.media3.common.PlaybackException
@@ -127,19 +138,25 @@ index bf3f9c5e5535ddf5e98484310642aa73bd6ae86c..49245471a84d28ec3fcb072496175ec2
  import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
  import androidx.media3.datasource.DataSource
  import androidx.media3.session.MediaSession
-@@ -29,6 +30,10 @@ class AudioPlaylist(
+@@ -25,11 +26,15 @@ class AudioPlaylist(
+   updateInterval: Double,
+   dataSourceFactory: DataSource.Factory
+ ) : BaseAudioPlayer(
+-  player = ExoPlayer.Builder(context)
++  player = ExoPlayer.Builder(context, audio.spatial.SpatialRenderers(context, SynthyStereo.engine(context)))
      .setLooper(context.mainLooper)
      .setAudioAttributes(AudioAttributes.DEFAULT, false)
 -    .setHandleAudioBecomingNoisy(true)
+-    .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
 +    .setHandleAudioBecomingNoisy(true).setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK).setStuckBufferingDetectionTimeoutMs(12 * 60_000)
 +    .setLoadControl(DefaultLoadControl.Builder()
 +      .setBufferDurationsMs(60000, 180000, 500, 2500).setTargetBufferBytes(40 * 1024 * 1024)
 +      .setBackBuffer(15000, true)
 +      .build())
--    .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
 +    .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory).setLoadErrorHandlingPolicy(expo.modules.audio.service.RillLoadErrorPolicy()))
      .build(),
    appContext = appContext,
+   updateInterval = updateInterval,
 @@ -43,7 +48,7 @@ class AudioPlaylist(
    override var isActiveForLockScreen = false
    override var metadata: Metadata? = null
@@ -441,7 +458,7 @@ index 53c36f7e3c0a0bcb8b4de1f5e6d2d3e214d3fbf2..5e4296f22c4ccfad2d9b59b6fc9dfe89
      }
  
      context.mainQueue.launch {
-@@ -121,6 +125,11 @@ class AudioControlsService : MediaSessionService() {
+@@ -121,7 +125,12 @@ class AudioControlsService : MediaSessionService() {
      }
    }
  
@@ -454,6 +471,7 @@ index 53c36f7e3c0a0bcb8b4de1f5e6d2d3e214d3fbf2..5e4296f22c4ccfad2d9b59b6fc9dfe89
      NotificationCompat.Builder(this, CHANNEL_ID)
 -      .setSmallIcon(androidx.media3.session.R.drawable.media3_icon_circular_play)
 +      .setSmallIcon(expo.modules.audio.R.drawable.synthy_media_wave)
+       .setContentTitle("‎")
 @@ -134,6 +143,31 @@ class AudioControlsService : MediaSessionService() {
      super.onCreate()
      audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
@@ -495,7 +513,7 @@ index 53c36f7e3c0a0bcb8b4de1f5e6d2d3e214d3fbf2..5e4296f22c4ccfad2d9b59b6fc9dfe89
      return PendingIntent.getService(
        this,
        action.hashCode(),
-@@ -176,7 +210,8 @@ class AudioControlsService : MediaSessionService() {
+@@ -176,8 +210,9 @@ class AudioControlsService : MediaSessionService() {
    }
  
    private fun buildNotification(): Notification? {
@@ -505,6 +523,7 @@ index 53c36f7e3c0a0bcb8b4de1f5e6d2d3e214d3fbf2..5e4296f22c4ccfad2d9b59b6fc9dfe89
      val builder = NotificationCompat.Builder(this, CHANNEL_ID)
 -      .setSmallIcon(androidx.media3.session.R.drawable.media3_icon_circular_play)
 +      .setSmallIcon(expo.modules.audio.R.drawable.synthy_media_wave)
+       // If the title is null or empty string android sets the notification to "<AppName> is running..." we want to keep the notification empty so we \u200E to keep the text empty.
 @@ -269,95 +304,6 @@ class AudioControlsService : MediaSessionService() {
      return builder.build()
    }
@@ -1173,3 +1192,372 @@ index 18203a364d17dcf3de95d22a20175308e3363889..def940cb5be2bb58737862b21a96ebc8
 +    override fun onMetadata(metadata: androidx.media3.common.Metadata) = listener.onMetadata(metadata)
    }
  }
+diff --git a/android/src/main/java/audio/spatial/SpatialAudio.kt b/android/src/main/java/audio/spatial/SpatialAudio.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a89df949fb121fc16f6f73081ed12ef174888266
+--- /dev/null
++++ b/android/src/main/java/audio/spatial/SpatialAudio.kt
+@@ -0,0 +1,229 @@
++@file:Suppress("DEPRECATION") // Media3 1.9 exposes the actual routed track through AudioTrackProvider.
++package audio.spatial
++
++import android.content.Context
++import android.media.AudioDeviceInfo
++import android.media.AudioManager
++import android.media.AudioRouting
++import android.media.AudioTrack
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import androidx.media3.common.C
++import androidx.media3.common.Format
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.DefaultRenderersFactory
++import androidx.media3.exoplayer.audio.AudioSink
++import androidx.media3.exoplayer.audio.DefaultAudioSink
++import androidx.media3.exoplayer.audio.ForwardingAudioSink
++import audio.spatial.StereoField.Profile
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import kotlin.math.roundToLong
++
++/** Shared preference only. Each output owns its filter history and routing listener. */
++internal class SpatialAudio {
++    @Volatile var mode: String = "off"
++        set(value) {
++            field = when (value) {
++                "auto", "speakers", "headphones" -> value
++                else -> "off"
++            }
++        }
++
++    @UnstableApi
++    fun sink(context: Context, floatOutput: Boolean, playbackParams: Boolean): AudioSink {
++        val route = TrackRoute(context.applicationContext)
++        val output = DefaultAudioSink.Builder(context)
++            .setEnableFloatOutput(floatOutput)
++            .setEnableAudioOutputPlaybackParameters(playbackParams)
++            .setAudioTrackProvider { config, attributes, session, deviceContext ->
++                DefaultAudioSink.AudioTrackProvider.DEFAULT
++                    .getAudioTrack(config, attributes, session, deviceContext).also(route::attach)
++            }.build()
++        return SpatialSink(output, this, route)
++    }
++
++    internal fun profile(auto: Profile) = when (mode) {
++        "auto" -> auto
++        "speakers" -> Profile.SPEAKERS
++        "headphones" -> Profile.HEADPHONES
++        else -> Profile.OFF
++    }
++}
++
++@UnstableApi
++internal class SpatialRenderers(context: Context, private val spatial: SpatialAudio) : DefaultRenderersFactory(context) {
++    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean) =
++        spatial.sink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
++}
++
++// A2DP serves both headphones and soundbars. Do not infer the live output
++// from a list of paired devices. The platform's label never leaves this call.
++internal fun routeProfile(type: Int, label: String = ""): Profile = when (type) {
++    AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
++    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLE_HEADSET -> Profile.HEADPHONES
++    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
++    AudioDeviceInfo.TYPE_BLE_SPEAKER -> Profile.SPEAKERS
++    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> when {
++        label.contains("soundbar", true) || label.contains("sound bar", true) ||
++            label.startsWith("LG S65TR", true) || label.contains("speaker", true) -> Profile.SPEAKERS
++        label.contains("headphone", true) || label.contains("headset", true) ||
++            label.contains("buds", true) || label.contains("airpods", true) -> Profile.HEADPHONES
++        else -> Profile.GENTLE
++    }
++    AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC,
++    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_HEARING_AID,
++    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_LINE_DIGITAL -> Profile.OFF
++    else -> Profile.GENTLE
++}
++
++internal class TrackRoute(private val context: Context) {
++    private val handler = Handler(Looper.getMainLooper())
++    @Volatile private var track: AudioTrack? = null
++    @Volatile var profile = Profile.GENTLE
++        private set
++    private val listener = AudioRouting.OnRoutingChangedListener { device ->
++        if (device is AudioTrack) read(device)
++    }
++
++    fun attach(output: AudioTrack) {
++        detach()
++        track = output
++        // Route information may only become available after play().
++        runCatching { output.addOnRoutingChangedListener(listener, handler) }
++        refresh()
++    }
++
++    fun refresh() {
++        val current = track ?: return
++        handler.post { read(current) }
++    }
++
++    private fun read(current: AudioTrack) {
++        if (track !== current) return
++        val active = runCatching { current.routedDevice }.getOrNull() ?: return
++        val systemSpatial = Build.VERSION.SDK_INT >= 32 && runCatching {
++            val processor = context.getSystemService(AudioManager::class.java).spatializer
++            processor.isEnabled && processor.isAvailable &&
++                processor.canBeSpatialized(current.audioAttributes, current.format)
++        }.getOrDefault(false)
++        val next = if (systemSpatial) Profile.OFF else routeProfile(
++            active.type, runCatching { active.productName?.toString().orEmpty() }.getOrDefault("")
++        )
++        if (track === current) profile = next
++    }
++
++    fun detach() {
++        val previous = track
++        track = null
++        if (previous != null) runCatching { previous.removeOnRoutingChangedListener(listener) }
++        profile = Profile.GENTLE
++    }
++}
++
++/** Forward compressed, mono, multichannel and disabled playback without conversion.
++ * A partial AudioTrack write has to finish on the same buffer, even if the user
++ * changes mode between writes. Never modify a decoder's (possibly read-only) bytes.
++ */
++@UnstableApi
++internal class SpatialSink(
++    delegate: AudioSink,
++    private val preference: SpatialAudio,
++    private val route: TrackRoute? = null
++) : ForwardingAudioSink(delegate) {
++    private val field = StereoField()
++    private var sampleBytes = 0
++    private var floating = false
++    private var scratch: ByteBuffer? = null
++    private var pending: ByteBuffer? = null
++    private var lastMode = "off"
++
++    override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
++        super.configure(inputFormat, specifiedBufferSize, outputChannels)
++        pending = null
++        field.configure(inputFormat.sampleRate)
++        floating = inputFormat.pcmEncoding == C.ENCODING_PCM_FLOAT
++        sampleBytes = if (inputFormat.sampleMimeType != "audio/raw" || inputFormat.channelCount != 2 ||
++            inputFormat.sampleRate !in 8000..768000 || (outputChannels != null && outputChannels.size != 2)
++        ) 0 else when (inputFormat.pcmEncoding) {
++            C.ENCODING_PCM_16BIT -> 2
++            C.ENCODING_PCM_24BIT -> 3
++            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
++            else -> 0
++        }
++    }
++
++    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
++        var output = pending
++        if (output == null) {
++            val mode = preference.mode
++            if (lastMode != mode && mode == "auto") route?.refresh()
++            lastMode = mode
++            field.select(preference.profile(route?.profile ?: Profile.GENTLE))
++            val length = buffer.remaining()
++            output = if (sampleBytes == 0 || field.bypass || length == 0 || length % (2 * sampleBytes) != 0) buffer
++                else transform(buffer, length)
++            pending = output
++        }
++        val done = super.handleBuffer(output, presentationTimeUs, encodedAccessUnitCount)
++        if (output !== buffer) buffer.position(buffer.limit() - output.remaining())
++        if (done) pending = null
++        return done
++    }
++
++    private fun transform(input: ByteBuffer, length: Int): ByteBuffer {
++        val out = scratch?.takeIf { it.capacity() >= length } ?:
++            ByteBuffer.allocateDirect(length).order(ByteOrder.LITTLE_ENDIAN).also { scratch = it }
++        out.clear()
++        val order = input.order()
++        input.order(ByteOrder.LITTLE_ENDIAN)
++        var i = input.position()
++        val step = sampleBytes
++        val full = (1L shl (step * 8 - 1)).toDouble()
++        while (i < input.limit()) {
++            if (floating) {
++                val l = clean(input.getFloat(i))
++                val r = clean(input.getFloat(i + 4))
++                val delta = field.correction(l, r)
++                out.putFloat((l + delta).toFloat())
++                out.putFloat((r - delta).toFloat())
++            } else {
++                val l = sample(input, i, step)
++                val r = sample(input, i + step, step)
++                val delta = field.correction(l.toDouble(), r.toDouble(), full).roundToLong()
++                write(out, (l + delta).toInt(), step)
++                write(out, (r - delta).toInt(), step)
++            }
++            i += 2 * step
++        }
++        input.order(order)
++        out.flip()
++        return out
++    }
++
++    private fun clean(x: Float) = if (x.isFinite()) x.toDouble().coerceIn(-1.0, 1.0) else 0.0
++    private fun sample(input: ByteBuffer, i: Int, bytes: Int): Int = when (bytes) {
++        2 -> input.getShort(i).toInt()
++        3 -> (input.getShort(i).toInt() and 65535) or (input.get(i + 2).toInt() shl 16)
++        else -> input.getInt(i)
++    }
++    private fun write(out: ByteBuffer, x: Int, bytes: Int) {
++        when (bytes) {
++            2 -> out.putShort(x.toShort())
++            3 -> out.putShort(x.toShort()).put((x shr 16).toByte())
++            else -> out.putInt(x)
++        }
++    }
++
++    override fun play() { super.play(); route?.refresh() }
++    override fun handleDiscontinuity() { field.reset(); super.handleDiscontinuity() }
++    private fun clearOutput() {
++        pending = null
++        field.reset()
++        route?.detach()
++    }
++    override fun flush() { clearOutput(); super.flush() }
++    override fun reset() { clearOutput(); scratch = null; sampleBytes = 0; super.reset() }
++    override fun release() { clearOutput(); scratch = null; super.release() }
++}
+diff --git a/android/src/main/java/audio/spatial/StereoField.kt b/android/src/main/java/audio/spatial/StereoField.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f79fcba1b4ba023729beb71cec2fa52e7e684ca
+--- /dev/null
++++ b/android/src/main/java/audio/spatial/StereoField.kt
+@@ -0,0 +1,84 @@
++package audio.spatial
++
++import kotlin.math.abs
++import kotlin.math.exp
++import kotlin.math.PI
++
++/**
++ * A local stereo insert. No look-ahead, queue or change of sample count.
++ * The shared (mid) signal never enters the filters. Everything we add on
++ * the left is subtracted on the right, including during preset changes.
++ */
++internal class StereoField {
++    enum class Profile(val width: Double, val phase: Double) {
++        OFF(0.0, 0.0), GENTLE(0.21, 0.20), SPEAKERS(0.32, 0.16), HEADPHONES(0.16, 0.36)
++    }
++
++    private var k = 0.0
++    private var ramp = 1
++    private var remaining = 0
++    private var width = 0.0
++    private var phase = 0.0
++    private var widthStep = 0.0
++    private var phaseStep = 0.0
++    private var target = Profile.OFF
++    private var first = 0.0
++    private var second = 0.0
++    private var memory = 0.0
++
++    val bypass: Boolean get() = target == Profile.OFF && remaining == 0
++
++    fun configure(rate: Int) {
++        val hz = rate.coerceIn(8000, 768000)
++        k = 1.0 - exp(-2.0 * PI * 320.0 / hz)
++        ramp = hz / 40
++        reset()
++    }
++
++    fun reset() {
++        first = 0.0
++        second = 0.0
++        memory = 0.0
++        width = 0.0
++        phase = 0.0
++        remaining = 0
++        target = Profile.OFF
++    }
++
++    fun select(next: Profile) {
++        if (target == next) return
++        target = next
++        remaining = ramp
++        widthStep = (next.width - width) / ramp
++        phaseStep = (next.phase - phase) / ramp
++    }
++
++    // Return a side correction, in the same units as the input. Integer
++    // callers round it just once for the pair, so folding to mono is exact.
++    fun correction(left: Double, right: Double, fullScale: Double = 1.0): Double {
++        if (remaining > 0) {
++            width += widthStep
++            phase += phaseStep
++            if (--remaining == 0) {
++                width = target.width
++                phase = target.phase
++                if (target == Profile.OFF) reset()
++            }
++        }
++        if (bypass) return 0.0
++        val side = (left - right) * 0.5
++        // Two high-pass stages largely leave bass alone. A first-order
++        // all-pass rotates the upper side signal without delaying the centre.
++        first += k * (side - first)
++        val residual = side - first
++        second += k * (residual - second)
++        val high = residual - second
++        val rotated = memory + 0.60 * high
++        memory = high - 0.60 * rotated
++        val delta = width * high + phase * (rotated - high)
++        val mid = (left + right) * 0.5
++        val room = if (fullScale == 1.0) 1.0 - abs(mid)
++            else minOf(fullScale - 1.0 - mid, fullScale + mid)
++        return (side + delta).coerceIn(-room, room) - side
++    }
++}
+diff --git a/android/src/main/java/expo/modules/audio/SynthyStereo.kt b/android/src/main/java/expo/modules/audio/SynthyStereo.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcdd60087538807309b23ac06beeb3a32462e7a7
+--- /dev/null
++++ b/android/src/main/java/expo/modules/audio/SynthyStereo.kt
+@@ -0,0 +1,38 @@
++package expo.modules.audio
++
++import android.content.Context
++import audio.spatial.SpatialAudio
++
++// Foreground and headless Android Auto can each be first to create a player.
++// Share only the installation's mode. Each renderer owns its own audio sink.
++internal object SynthyStereo {
++  private const val KEY = "spatialStereo"
++  private var current: SpatialAudio? = null
++
++  private fun preferences(context: Context) =
++    context.getSharedPreferences("synthy.audio", Context.MODE_PRIVATE)
++
++  @Synchronized
++  fun engine(context: Context): SpatialAudio = current ?: SpatialAudio().also { audio ->
++    audio.mode = try {
++      preferences(context).getString(KEY, null) ?: "off"
++    } catch (_: RuntimeException) {
++      // Corrupt or unavailable storage must never prevent playback.
++      "off"
++    }
++    current = audio
++  }
++
++  @Synchronized
++  fun setMode(context: Context, mode: String): String {
++    val audio = engine(context)
++    val previous = audio.mode
++    audio.mode = mode
++    try {
++      preferences(context).edit().putString(KEY, audio.mode).apply()
++    } catch (_: RuntimeException) {
++      audio.mode = previous
++    }
++    return audio.mode
++  }
++}

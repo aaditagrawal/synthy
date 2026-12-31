@@ -1,8 +1,9 @@
-// Playback: stream quality per connection, autoplay similar, match song volume, playback speed and the
+// Playback: stream quality per connection, autoplay similar, volume, spatial stereo, speed and the
 // sleep timer. Every row shows its current, confirmed value; changes apply immediately (the player
 // subscribes to settings), the sleep timer and speed go through the player itself. Preload next song,
 // gapless and crossfade stay hidden until the player honours them (playbackLogic PLAYER_HONOURS).
 
+import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
@@ -30,6 +31,15 @@ import {
   streamQualityFooter,
 } from '../playbackLogic';
 import { SettingsGroup, SettingsRow, SettingsSelect, SettingsSwitch } from '../rows';
+import {
+  SPATIAL_STEREO_OPTIONS,
+  readSpatialStereo,
+  setSpatialStereo,
+  type SpatialStereoBridge,
+  type SpatialStereoMode,
+} from '../spatialStereo';
+
+const stereo = Platform.OS === 'android' ? requireOptionalNativeModule<SpatialStereoBridge>('ExpoAudio') : null;
 
 /** Mirrors player/source.ts OPUS_SUPPORTED (AVPlayer cannot decode Ogg Opus). */
 const OPUS_SUPPORTED = Platform.OS !== 'ios';
@@ -145,6 +155,7 @@ function SoundGroup() {
   const remote = useDevices(s => s.remote);
   const version = useDevices(s => s.outputVersion);
   const replayGain = useSettings((s) => s.replayGain);
+  const [spatialMode, setSpatialMode] = useState(() => readSpatialStereo(stereo));
   // Show the speed the player really uses (it clamps to 0.5x-2x; settings allow a persisted 3x).
   const rate = effectiveRate(useSettings((s) => s.playbackRate));
   const setSetting = useSettings((s) => s.set);
@@ -160,6 +171,21 @@ function SoundGroup() {
         onChange={(v) => setSetting('replayGain', v)}
         testID="settings-replay-gain"
       />
+      {spatialMode !== null ? (
+        <SettingsSelect<SpatialStereoMode>
+          icon="waveform"
+          label="Spatial stereo"
+          description="Widen stereo playback on this device only."
+          options={SPATIAL_STEREO_OPTIONS}
+          value={spatialMode}
+          onChange={(next) => {
+            const applied = setSpatialStereo(stereo, next);
+            setSpatialMode(applied);
+            if (applied !== next) showToast({ kind: 'error', message: 'Could not change spatial stereo.' });
+          }}
+          testID="settings-spatial-stereo"
+        />
+      ) : null}
       <SettingsSelect<number>
         key={version}
         icon="speed"

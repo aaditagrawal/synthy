@@ -1,6 +1,6 @@
 {
   "name": "synthy",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "main": "index.js",
   "dependencies": {
     "@expo-google-fonts/dm-sans": "^0.4.2",
