@@ -1,5 +1,5 @@
-// Compare production Expo Android exports. Hermes bytes are stored in the APK;
-// exported asset bytes are raw, so use apk-size.py for the final APK measurement.+// bun scripts/compare-android-exports.ts BEFORE_DIR AFTER_DIR
+// Compare raw Expo Android exports. Use apk-size.py for compressed APK sizes.
+// bun scripts/compare-android-exports.ts BEFORE_DIR AFTER_DIR
 import { resolve } from 'node:path';
 
 interface ExportMetadata {

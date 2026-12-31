@@ -119,8 +119,13 @@ export function compareText(a: string | null | undefined, b: string | null | und
 // ---------------------------------------------------------------------------
 // Alphabetical index for the Entire library artist list
 
-/** Navidrome's default `IgnoredArticles`. */
-const IGNORED_ARTICLES = ['the', 'el', 'la', 'los', 'las', 'le', 'les', 'os', 'as', 'o', 'a'];
+/**
+ * Navidrome's default `IgnoredArticles` (the el la los las le les os as o a), followed by exactly
+ * one ASCII space and at least one more character. One precompiled test replaces a lowercase copy
+ * plus 11 `startsWith` checks per name. Case-insensitive matching is safe here: no non-ASCII
+ * character folds to these ASCII letters.
+ */
+const LEADING_ARTICLE = /^(?:the|el|las?|los|les?|os|as|o|a) (?=[\s\S])/i;
 
 export function stripDiacritics(s: string): string {
   return s.normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -129,11 +134,8 @@ export function stripDiacritics(s: string): string {
 /** Name used for alphabetical placement: leading article removed ("The Weeknd" -> "Weeknd"). */
 export function artistSortName(name: string): string {
   const trimmed = name.trim();
-  const lower = trimmed.toLowerCase();
-  for (const art of IGNORED_ARTICLES) {
-    if (lower.startsWith(`${art} `) && trimmed.length > art.length + 1) return trimmed.slice(art.length + 1).trim();
-  }
-  return trimmed;
+  const article = LEADING_ARTICLE.exec(trimmed);
+  return article ? trimmed.slice(article[0].length).trim() : trimmed;
 }
 
 export function indexLetter(name: string): string {

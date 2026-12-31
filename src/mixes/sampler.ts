@@ -106,6 +106,39 @@ function remember(value: string, recent: string[], limit: number): void {
 
 const UNUSED_TIER = 4;
 
+/** Candidate indices sharing a non-blank artist or album label; only `get` is used. */
+export interface LabelGroups {
+  get(label: string): readonly number[] | undefined;
+}
+
+/**
+ * Groups for a candidate subset of a catalog, derived on demand from catalog-wide groups: a draw
+ * only looks up the few labels entering or leaving the spacing windows. `local[position]` is the
+ * candidate index of a catalog position, or -1. Each list holds exactly the candidates with that
+ * label, so the sampler marks the same set as with `members()` over the candidate labels.
+ */
+export class SubsetGroups implements LabelGroups {
+  private readonly memo = new Map<string, number[]>();
+  constructor(
+    private readonly catalog: ReadonlyMap<string, readonly number[]>,
+    private readonly local: Int32Array,
+  ) {}
+
+  get(label: string): readonly number[] | undefined {
+    const cached = this.memo.get(label);
+    if (cached) return cached;
+    const positions = this.catalog.get(label);
+    if (!positions) return undefined;
+    const out: number[] = [];
+    for (const p of positions) {
+      const i = this.local[p];
+      if (i >= 0) out.push(i);
+    }
+    this.memo.set(label, out);
+    return out;
+  }
+}
+
 function members(labels: readonly string[]): Map<string, number[]> {
   const out = new Map<string, number[]>();
   labels.forEach((v, i) => {
@@ -130,8 +163,8 @@ export class DiverseWeightedSampler implements WeightedSampler {
   private readonly sums: Float64Array;
   private readonly focusSums: Float64Array | null;
   private readonly used: Uint8Array;
-  private readonly byArtist: Map<string, number[]>;
-  private readonly byAlbum: Map<string, number[]>;
+  private readonly byArtist: LabelGroups;
+  private readonly byAlbum: LabelGroups;
   private readonly recentArtists: string[] = [];
   private readonly recentAlbums: string[] = [];
   private readonly artistCounts = new Map<string, number>();
@@ -147,6 +180,8 @@ export class DiverseWeightedSampler implements WeightedSampler {
     private readonly albums: readonly string[],
     private readonly focused?: ArrayLike<boolean | number>,
     private readonly windows: SpacingWindows = DEFAULT_WINDOWS,
+    /** Precomputed label groups matching `artists`/`albums` (default: built from the labels). */
+    groups?: { artists: LabelGroups; albums: LabelGroups },
   ) {
     validate(weights, artists, albums, focused);
     const n = weights.length;
@@ -159,8 +194,8 @@ export class DiverseWeightedSampler implements WeightedSampler {
     this.sums = new Float64Array(leaves * 2);
     this.focusSums = focused ? new Float64Array(leaves * 2) : null;
     this.used = new Uint8Array(n);
-    this.byArtist = members(artists);
-    this.byAlbum = members(albums);
+    this.byArtist = groups?.artists ?? members(artists);
+    this.byAlbum = groups?.albums ?? members(albums);
     this.affectedFlag = new Uint8Array(n);
     this.affected = new Int32Array(n);
     this.left = n;
@@ -245,7 +280,7 @@ export class DiverseWeightedSampler implements WeightedSampler {
     if (fs) fs[node] = (tl === best ? fs[l] : 0) + (tr === best ? fs[r] : 0);
   }
 
-  private mark(list: number[] | undefined): void {
+  private mark(list: readonly number[] | undefined): void {
     if (!list) return;
     for (const i of list) {
       if (this.affectedFlag[i]) continue;
@@ -254,7 +289,7 @@ export class DiverseWeightedSampler implements WeightedSampler {
     }
   }
 
-  private remember(value: string, recent: string[], counts: Map<string, number>, limit: number, byKey: Map<string, number[]>): void {
+  private remember(value: string, recent: string[], counts: Map<string, number>, limit: number, byKey: LabelGroups): void {
     if (!value || limit <= 0) return;
     const count = counts.get(value) ?? 0;
     counts.set(value, count + 1);

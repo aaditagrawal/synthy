@@ -109,8 +109,6 @@ export function HomeScreen() {
   const syncDone = useSyncStore((s) => s.done);
   const syncTotal = useSyncStore((s) => s.total);
   const syncError = useSyncStore((s) => s.error);
-  const currentId = usePlayerStore((s) => s.current?.id ?? null);
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const hasMini = useHasMiniPlayer();
   const remote = useContinueBanner();
   const bottom = useBottomInset(hasMini ? 'chrome' : 'tabs');
@@ -175,8 +173,6 @@ export function HomeScreen() {
             <HomeSongRow
               song={item.song}
               index={item.index}
-              current={item.song.id === currentId}
-              playing={item.song.id === currentId && isPlaying}
               onPress={(index) => onPlayDaily(item.queue, index)}
               onLongPress={(songId) => openSongActions(songId, { context: DAILY_CONTEXT })}
             />
@@ -191,7 +187,7 @@ export function HomeScreen() {
           return <NoteRow message={item.message} beforeContent={!!home.items[index + 1] && home.items[index + 1].type !== 'section'} />;
       }
     },
-    [currentId, isPlaying, busyMix, busySession, onPlayDaily, onPlayMix, onResumeSession, home.items],
+    [busyMix, busySession, onPlayDaily, onPlayMix, onResumeSession, home.items],
   );
 
   const controlling = useDevices(s => s.remote);
@@ -277,7 +273,7 @@ export function HomeScreen() {
         renderItem={renderItem}
         keyExtractor={(item) => item.key}
         getItemType={homeItemType}
-        extraData={`${currentId}:${isPlaying}:${busyMix}:${busySession}`}
+        extraData={`${busyMix}:${busySession}`}
         ListHeaderComponent={header}
         // Shelves and banners load above the fold; keep the feed at the top instead of anchoring a lower row.
         maintainVisibleContentPosition={{ disabled: true }}

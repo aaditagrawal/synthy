@@ -1,6 +1,6 @@
 /**
  * Cached mix-engine input (library projection + local listening history) for Home's daily mixtape,
- * rediscover shelf and mix cards. The library projection is rebuilt only when songs or likes change;
+ * rediscover shelf and mix cards. The library projection is rebuilt only when songs, likes or READY downloads change;
  * history (at most 2,000 rows) reloads separately so a finished song never re-reads the catalog.
  *
  * Each track carries its origin (parity W13, `eligibleForScope`): the account whose database was open when the
@@ -26,7 +26,9 @@ interface Entry<T> {
 let tracksCache: Entry<MixTrack[]> | null = null;
 let historyCache: Entry<ListenEvent[]> | null = null;
 
-subscribe(['songs', 'starred'], () => {
+// Tracks carry READY membership (`sources`), so READY changes reset them too. Play-count bumps ('plays') do
+// not: local plays reach the engine through history, which reloads separately.
+subscribe(['songs', 'starred', 'downloaded'], () => {
   tracksCache = null;
 });
 subscribe(['history'], () => {

@@ -14,21 +14,26 @@ import { useSession } from '@/state/session';
 import { checkArtwork, type ArtworkProgress } from './engine';
 import { artworkFile, clearArtworkFiles, pruneArtworkFiles, removeArtworkFile, writeArtworkFile } from './files';
 import { artworkToCheck, recentArtwork, registerArtwork, saveArtwork, touchArtwork, type ArtworkRecord } from './repository';
-import { artworkViewPatch } from './viewState';
+import { applyArtworkBatch } from './viewState';
 
 interface ArtworkState extends ArtworkProgress {
   accountId: string | null;
   epoch: string;
-  revisions: Record<string, string>;
-  files: Record<string, string | null>;
+  /** Mutated in place by publishBatch; see viewState.ts. Subscribe to `version`, not to the maps. */
+  revisions: Map<string, string>;
+  files: Map<string, string | null>;
+  /** Bumped whenever a revision or local file that a cover reads changes. */
+  version: number;
   running: boolean;
   background: boolean;
   error: string | null;
   completedAt: number | null;
 }
-const INITIAL: ArtworkState = { accountId: null, epoch: '', revisions: {}, files: {}, running: false,
+const INITIAL: Omit<ArtworkState, 'revisions' | 'files'> = { accountId: null, epoch: '', version: 0, running: false,
   background: false, error: null, completedAt: null, checked: 0, changed: 0, failed: 0, bytes: 0, total: 0, stopped: false };
-export const useArtworkStore = create<ArtworkState>(() => ({ ...INITIAL }));
+/** Fresh maps every time: they are mutated in place, so they must never be shared between resets. */
+const initialState = (): ArtworkState => ({ ...INITIAL, revisions: new Map(), files: new Map() });
+export const useArtworkStore = create<ArtworkState>(() => initialState());
 
 let lifecycle = 0;
 let initializing: { conn: SQLiteDatabase; promise: Promise<void> } | null = null;
@@ -55,8 +60,9 @@ function publish(record: ArtworkRecord, accountId: string, observed = false): vo
 }
 
 function publishBatch(records: readonly ArtworkRecord[], accountId: string, observed: boolean): void {
-  const patch = artworkViewPatch(useArtworkStore.getState(), records, accountId, observed, artworkFile);
-  if (patch) useArtworkStore.setState(patch);
+  if (applyArtworkBatch(useArtworkStore.getState(), records, accountId, observed, artworkFile)) {
+    useArtworkStore.setState(state => ({ version: state.version + 1 }));
+  }
 }
 
 /** Async, bounded metadata warmup. Network checks never participate in the splash/boot barrier. */
@@ -67,13 +73,12 @@ export function initializeArtwork(): Promise<void> {
   const promise = (async () => {
     const [epoch, recent] = await Promise.all([readMeta(ctx.conn, 'artworkEpoch'), recentArtwork(ctx.conn)]);
     if (!ctx.current()) return;
-    const revisions: Record<string, string> = {};
-    const files: Record<string, string | null> = {};
+    const state = initialState();
     for (const row of recent) {
-      revisions[row.coverArt] = row.revision;
-      files[row.coverArt] = artworkFile(ctx.account.id, row.fileName);
+      state.revisions.set(row.coverArt, row.revision);
+      state.files.set(row.coverArt, artworkFile(ctx.account.id, row.fileName));
     }
-    useArtworkStore.setState({ ...INITIAL, accountId: ctx.account.id, epoch: epoch ?? '', revisions, files });
+    useArtworkStore.setState({ ...state, accountId: ctx.account.id, epoch: epoch ?? '', version: useArtworkStore.getState().version + 1 });
   })().catch(error => { if (initializing?.promise === promise) initializing = null; throw error; });
   initializing = { conn: ctx.conn, promise };
   return promise;
@@ -116,13 +121,13 @@ export async function flushObserved(): Promise<void> {
 
 export function cachedArtworkUri(accountId: string, coverArt: string): string | null {
   const state = useArtworkStore.getState();
-  return state.accountId === accountId ? state.files[coverArt] ?? null : null;
+  return state.accountId === accountId ? state.files.get(coverArt) ?? null : null;
 }
 
 export function artworkCacheSuffix(accountId: string, coverArt: string): string {
   const state = useArtworkStore.getState();
   if (state.accountId !== accountId) return '';
-  const revision = state.revisions[coverArt] ?? '';
+  const revision = state.revisions.get(coverArt) ?? '';
   return state.epoch || revision ? `${state.epoch}:${revision}` : '';
 }
 
@@ -262,7 +267,7 @@ export async function invalidateArtworkCache(): Promise<void> {
   await clearArtworkFiles(ctx.account.id);
   await downloads.clearArtworkCache(ctx.account.id);
   if (!ctx.current()) return;
-  useArtworkStore.setState({ epoch, revisions: {}, files: {}, error: null, completedAt: null });
+  useArtworkStore.setState(state => ({ epoch, revisions: new Map(), files: new Map(), version: state.version + 1, error: null, completedAt: null }));
   invalidate('artwork_cache');
 }
 
@@ -378,5 +383,5 @@ onBeforeClose(async () => {
   await initializing?.promise.catch(() => undefined);
   initializing = null;
   lastBackgroundStart = 0;
-  useArtworkStore.setState({ ...INITIAL });
+  useArtworkStore.setState(state => ({ ...initialState(), version: state.version + 1 }));
 });

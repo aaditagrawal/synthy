@@ -11,7 +11,7 @@ import type { SongRow } from '@/db/types';
 import { useCoverSource } from '@/features/chrome/Cover';
 import { formatCount, formatDuration } from '@/lib/format';
 import type { MixPreset } from '@/mixes';
-import type { QueueSession } from '@/player';
+import { useIsCurrentSong, usePlayerStore, type QueueSession } from '@/player';
 import { AlbumCard } from '@/ui/components/AlbumCard';
 import { AppText } from '@/ui/components/AppText';
 import { SectionHeader } from '@/ui/components/SectionHeader';
@@ -224,13 +224,14 @@ export const PlaylistCarousel = memo(function PlaylistCarousel({ playlists, onOp
 interface SongItemProps {
   song: SongRow;
   index: number;
-  current: boolean;
-  playing: boolean;
   onPress(index: number): void;
   onLongPress(songId: string, index: number): void;
 }
 
-export const HomeSongRow = memo(function HomeSongRow({ song, index, current, playing, onPress, onLongPress }: SongItemProps) {
+/** Reads its own now-playing state, so a track change re-renders only the old and new current rows, not the feed. */
+export const HomeSongRow = memo(function HomeSongRow({ song, index, onPress, onLongPress }: SongItemProps) {
+  const current = useIsCurrentSong(song.id);
+  const playing = usePlayerStore((s) => s.isPlaying && s.current?.id === song.id);
   const cover = useCoverSource(song.coverArt, metrics.songThumb.compact);
   return (
     <UiSongRow

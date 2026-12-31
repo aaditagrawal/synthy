@@ -8,7 +8,13 @@ export const MAX_VARS = 30_000;
 export const MAX_ROWS_PER_STATEMENT = 500;
 
 export type ConflictMode =
-  | { kind: 'upsert'; target: readonly string[]; update?: readonly string[] }
+  | {
+      kind: 'upsert';
+      target: readonly string[];
+      update?: readonly string[];
+      /** Skip the update (no row or index writes) unless one of these columns differs; NULL-safe. */
+      whereChanged?: readonly string[];
+    }
   | { kind: 'ignore' }
   | { kind: 'replace' }
   | { kind: 'none' };
@@ -42,6 +48,11 @@ export function buildInsert(table: string, columns: readonly string[], rowCount:
       update.length > 0
         ? ` ON CONFLICT(${target.join(',')}) DO UPDATE SET ${update.map((c) => `${c}=excluded.${c}`).join(',')}`
         : ` ON CONFLICT(${target.join(',')}) DO NOTHING`;
+    const guard = update.length > 0 ? (conflict.whereChanged ?? []).map(ident) : [];
+    if (guard.length > 0) {
+      const t = ident(table);
+      sql += ` WHERE (${guard.map((c) => `${t}.${c}`).join(',')}) IS NOT (${guard.map((c) => `excluded.${c}`).join(',')})`;
+    }
   }
   return sql;
 }
@@ -120,4 +131,15 @@ export function paging(limit: number | undefined, offset: number | undefined, de
   const l = typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : defLimit;
   const o = typeof offset === 'number' && Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
   return { limit: l, offset: o };
+}
+
+/**
+ * Whether an ordered page filtered by artist or genre should look the matching rows up through
+ * the link-table index and sort them, rather than walk the sort index and probe each row.
+ * Walking costs about `total * window / matches` rows and looking up costs `matches` rows plus
+ * a sort, so lookup wins for small matches and loses for an artist or genre covering much of
+ * the library. The factor 7 is the crossover measured on a 50k-song library at offsets 0 and 1500.
+ */
+export function lookupBeatsScan(matches: number, total: number, window: number): boolean {
+  return matches * matches * 7 <= total * window;
 }

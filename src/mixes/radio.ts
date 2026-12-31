@@ -5,7 +5,22 @@
 // Finite queues, not an endless AutoDJ.
 
 import { hardFilter, MIX_REASONS, type HardFilters } from './engine';
-import { age, clamp, clean, emptyListening, listening, meanAffinity, profileOf, sharesArtist, sharesLanguage, uniqueProfiles, type Listening, type Profile } from './profile';
+import {
+  age,
+  catalogValues,
+  clamp,
+  clean,
+  emptyListening,
+  listening,
+  meanAffinity,
+  profiledCatalog,
+  profileOf,
+  sharesArtist,
+  sharesLanguage,
+  uniqueProfiles,
+  type Listening,
+  type Profile,
+} from './profile';
 import { defaultRng, type Rng } from './rng';
 import { DEFAULT_WINDOWS } from './sampler';
 import { eligibleForScope, type MixScope } from './scope';
@@ -424,15 +439,62 @@ function preference(p: Profile, L: Listening, now: number, avoidRecent: boolean)
   return clamp(base * Math.exp(affinity) * recent, 1e-3, 1e3);
 }
 
-/** Efraimidis–Spirakis order: weighted random without replacement, highest key first. */
-function weightedOrder(items: Scored[], rng: Rng): Scored[] {
-  const keyed = items.map((x) => ({ x, k: Math.log(Math.max(rng.next(), 1e-12)) / x.weight }));
-  keyed.sort((a, b) => b.k - a.k);
-  return keyed.map((e) => e.x);
+/**
+ * Efraimidis–Spirakis order: weighted random without replacement, highest key first (equal keys
+ * keep input order, as a stable sort would). Every key is drawn up front, in input order; the
+ * order itself is produced lazily from a heap, since callers usually stop after a few dozen.
+ */
+export function weightedOrder<T extends { weight: number }>(items: readonly T[], rng: Rng): Iterable<T> {
+  const n = items.length;
+  const keys = new Float64Array(n);
+  for (let i = 0; i < n; i++) keys[i] = Math.log(Math.max(rng.next(), 1e-12)) / items[i].weight;
+  return descendingKeys(items, keys);
+}
+
+function* descendingKeys<T>(items: readonly T[], keys: Float64Array): Generator<T> {
+  const heap = Int32Array.from({ length: items.length }, (_, i) => i);
+  // a ranks before b: higher key, then lower index.
+  const before = (a: number, b: number) => keys[a] > keys[b] || (keys[a] === keys[b] && a < b);
+  let size = heap.length;
+  const sift = (from: number) => {
+    let i = from;
+    for (;;) {
+      const l = i * 2 + 1;
+      const r = l + 1;
+      let top = i;
+      if (l < size && before(heap[l], heap[top])) top = l;
+      if (r < size && before(heap[r], heap[top])) top = r;
+      if (top === i) return;
+      const t = heap[i];
+      heap[i] = heap[top];
+      heap[top] = t;
+      i = top;
+    }
+  };
+  for (let i = (size >> 1) - 1; i >= 0; i--) sift(i);
+  while (size > 0) {
+    const first = heap[0];
+    heap[0] = heap[--size];
+    sift(0);
+    yield items[first];
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Queue
+
+/**
+ * `uniqueProfiles([...catalog.values()].filter(inScope))`. The unscoped profiles are shared per
+ * catalog map. A scope filters those shared profiles when every value has a distinct id (always
+ * true for `catalogMap`), where filtering before or after de-duplication cannot differ.
+ */
+function libraryProfiles(catalog: ReadonlyMap<string, MixTrack>, inScope: ((t: MixTrack) => boolean) | null): readonly Profile[] {
+  const values = catalogValues(catalog);
+  const shared = profiledCatalog(values);
+  if (!inScope) return shared.profiles;
+  if (shared.profiles.length !== values.length) return uniqueProfiles(values.filter(inScope));
+  return shared.profiles.filter((p) => inScope(p.track));
+}
 
 /**
  * Builds a bounded radio queue (the seed song itself is never included; the player plays it first).
@@ -462,7 +524,7 @@ export function radioFromServer(
   const seedInScope = opts.scope ? eligibleForScope({ ...opts.scope, offline: false }) : () => true;
   const seedCatalog = opts.scope ? new Map([...catalog].filter(([, t]) => seedInScope(t))) : catalog;
   const sp = seedProfile(seed, seedCatalog, opts.seedTrack);
-  const all = uniqueProfiles([...catalog.values()].filter(inScope));
+  const all = libraryProfiles(catalog, opts.scope ? inScope : null);
   const signals = seedSignals(seed, sp, sp ? all : [], opts.similarArtists ?? []);
   const caps = radioDiversity(seed, cap);
   const artistSeed = !seed.songId && !seed.albumId;
@@ -530,9 +592,18 @@ export function radioFromServer(
     let together = new Map<string, number>();
     if (history.length > 0) {
       // Affinities learn from the whole catalog, not just the candidates.
-      const byId = new Map<string, Profile>();
-      for (const p of all) byId.set(p.track.id, p);
-      L = listening(byId, history, now);
+      let byId: ReadonlyMap<string, Profile>;
+      if (opts.scope) {
+        const scoped = new Map<string, Profile>();
+        for (const p of all) scoped.set(p.track.id, p);
+        byId = scoped;
+        L = listening(byId, history, now);
+      } else {
+        // Unscoped, `all` is exactly the shared catalog's profiles.
+        const shared = profiledCatalog(catalogValues(catalog));
+        byId = shared.byId;
+        L = shared.listening(history, now);
+      }
       if (hasSignals) together = coListened(history, byId, signals.isSeedArtist);
     }
     const v = clamp(opts.variety ?? 35, 0, 100) / 100;

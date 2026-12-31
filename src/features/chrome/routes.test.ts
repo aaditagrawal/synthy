@@ -30,10 +30,10 @@ describe('chromeVisibility', () => {
     expect(chromeVisibility('/album/1', ['album', '[id]'], true)).toEqual(shown);
     expect(chromeVisibility('/queue', ['queue'], true)).toEqual(shown);
   });
-  test('hidden on player, auth, gallery and when signed out', () => {
+  test('hidden on player, auth, playlist picker and when signed out', () => {
     expect(chromeVisibility('/player', ['player'], true)).toEqual(hidden);
     expect(chromeVisibility('/welcome', ['(auth)', 'welcome'], true)).toEqual(hidden);
-    expect(chromeVisibility('/dev-gallery', ['dev-gallery'], true)).toEqual(hidden);
+    expect(chromeVisibility('/playlist-picker', ['playlist-picker'], true)).toEqual(hidden);
     expect(chromeVisibility('/', ['(tabs)'], false)).toEqual(hidden);
     expect(chromeVisibility('/nope', ['+not-found'], true)).toEqual(hidden);
   });

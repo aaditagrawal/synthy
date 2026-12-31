@@ -11,7 +11,9 @@ import { loadMixInput } from '../src/features/home/mixInput';
 import { notPlayedLately } from '../src/mixes/shelves';
 
 const arg = (name: string) => process.argv.find(v => v.startsWith(`--${name}=`))?.slice(name.length + 3);
-const baselineRoot = resolve(arg('baseline-root') ?? '/tmp/rill-loading-baseline');
+const baseline = arg('baseline-root');
+if (!baseline) throw new Error('Pass --baseline-root=/path/to/baseline-checkout');
+const baselineRoot = resolve(baseline);
 const original: typeof import('../src/db/repo/songs') = await import(resolve(baselineRoot, 'src/db/repo/songs.ts'));
 const originalCore: typeof import('../src/db/core') = await import(resolve(baselineRoot, 'src/db/core.ts'));
 const samples = Number(arg('samples') ?? 21);

@@ -43,6 +43,7 @@ import {
   parsePinKey,
   parseQualityKey,
   pickNext,
+  pinIndex,
   pinKey,
   PROGRESS_INTERVAL_MS,
   ProgressBatcher,
@@ -163,6 +164,9 @@ class TransferFailure extends Error {
 const PAUSE_TIMEOUT_MS = 10_000;
 const ART_TIMEOUT_MS = 30_000;
 const TICK_MS = 30_000;
+/** The deep check of READY files starts this long after init resolves, with this many workers. */
+const VERIFY_DELAY_MS = 5_000;
+const VERIFY_CONCURRENCY = 2;
 const LIKED_KEY = pinKey('liked', 'all');
 
 function failureFromApiError(e: unknown): FailureKind {
@@ -258,6 +262,14 @@ class DownloadEngine {
   private pumpScheduled = false;
   private listening = false;
   private ops: Promise<unknown> = Promise.resolve();
+  /** READY songs that passed only the boot size check, awaiting the deep check. */
+  private unverified: string[] = [];
+  /** Adopted orphan files not yet deep-checked: one that fails is dropped, not kept as a failed row. */
+  private adoptedUnverified = new Set<string>();
+  /** `uri|bytes` of files that passed the deep check this process (re-opening an account skips them). */
+  private verifiedFiles = new Set<string>();
+  private verifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private verifyGen = -1;
 
   // ------------------------------------------------------------------ lifecycle
 
@@ -293,9 +305,12 @@ class DownloadEngine {
     ]);
     if (gen !== this.gen) return;
 
-    // No partial resume across restarts; verify READY files exist (one directory listing).
-    storage.removePartFiles(accountId);
-    const musicFiles = storage.listMusicFiles(accountId);
+    // No partial resume across restarts. One listing of the music folder removes leftover `.part`
+    // files and proves READY files exist; their sizes must match the recorded byte counts. Every file
+    // was fully validated before it was moved into place, so the deep container check runs after init
+    // (verifyReadyFiles) instead of holding the splash screen and Android Auto.
+    storage.removeArtPartFiles(accountId);
+    const musicFiles = storage.scanMusicFiles(accountId);
     const now = Date.now();
     const changed: DownloadRow[] = [];
     const keepNames = new Set<string>();
@@ -304,30 +319,30 @@ class DownloadEngine {
     this.seqHead = 0;
     this.seqTail = 0;
     this.readyFiles = new Map();
+    this.unverified = [];
+    this.adoptedUnverified = new Set();
     for (const original of loaded) {
-      if (gen !== this.gen) return;
       let r = original;
       const restored = restoredStatus(r.status);
       if (restored !== r.status) r = { ...r, status: restored, bytes: 0, updatedAt: now };
       if (r.status === 'ready') {
         const name = r.fileUri ? baseName(r.fileUri) : '';
         const file = musicFiles.get(name);
-        const validFile = file && r.fileUri && (r.bytes <= 0 || storage.fileSize(file) === r.bytes) && await storage.validateAudioFile(file);
-        if (gen !== this.gen) return;
-        if (validFile && r.fileUri) {
+        const size = file ? storage.fileSize(file) : 0;
+        if (file && r.fileUri && size > 0 && (r.bytes <= 0 || size === r.bytes)) {
           keepNames.add(name);
           this.readyFiles.set(r.songId, storage.resolveUri(accountId, r.fileUri));
+          this.unverified.push(r.songId);
         } else {
+          // A size mismatch is a damaged file: the orphan pass below deletes it.
           r = { ...r, status: 'failed', error: file ? 'invalid' : 'fileMissing', fileUri: null, bytes: 0, updatedAt: now };
         }
       }
       if (r !== original) changed.push(r);
-      if (gen !== this.gen) return;
       this.rows.set(r.songId, r);
       this.seq.set(r.songId, ++this.seqTail);
     }
-    changed.push(...await this.adoptOrphans(accountId, musicFiles, keepNames, now));
-    if (gen !== this.gen) return;
+    changed.push(...this.adoptOrphans(accountId, musicFiles, keepNames, now));
     this.artFiles = storage.scanArt(accountId);
     this.artVersion++;
     this.pins = new Set(pins.map((p) => pinKey(p.kind, p.refId)));
@@ -341,16 +356,17 @@ class DownloadEngine {
     this.onConditionsChanged();
     this.scheduleReconcile(3_000);
     this.scheduleGc(20_000);
+    this.scheduleVerify(VERIFY_DELAY_MS);
   }
 
   /**
    * Files with no download row (the database was recreated, or the app died between saving a file and
    * recording it) are adopted as READY: the file stem is the song id, encoded reversibly, and the
-   * file was validated before it was moved into place. Files that belong to an unfinished row are
-   * deleted so the row downloads cleanly.
+   * file was validated before it was moved into place. The deep check follows in verifyReadyFiles,
+   * which drops an adopted file that fails it. Files that belong to an unfinished row are deleted so
+   * the row downloads cleanly.
    */
-  private async adoptOrphans(accountId: string, files: Map<string, File>, keep: ReadonlySet<string>, now: number): Promise<DownloadRow[]> {
-    const gen = this.gen;
+  private adoptOrphans(accountId: string, files: Map<string, File>, keep: ReadonlySet<string>, now: number): DownloadRow[] {
     const adopted: DownloadRow[] = [];
     for (const [name, file] of files) {
       if (keep.has(name)) continue;
@@ -360,9 +376,7 @@ class DownloadEngine {
         continue;
       }
       const bytes = storage.fileSize(file);
-      const valid = bytes > 0 && await storage.validateAudioFile(file);
-      if (gen !== this.gen) return [];
-      if (!valid) {
+      if (bytes <= 0) {
         storage.deleteQuietly(file);
         continue;
       }
@@ -376,9 +390,89 @@ class DownloadEngine {
       this.rows.set(row.songId, row);
       this.seq.set(row.songId, ++this.seqTail);
       this.readyFiles.set(row.songId, file.uri);
+      this.unverified.push(row.songId);
+      this.adoptedUnverified.add(row.songId);
       adopted.push(row);
     }
     return adopted;
+  }
+
+  private scheduleVerify(delayMs: number): void {
+    if (this.verifyTimer) clearTimeout(this.verifyTimer);
+    this.verifyTimer = setTimeout(() => {
+      this.verifyTimer = null;
+      void this.verifyReadyFiles().catch(() => undefined);
+    }, delayMs);
+  }
+
+  /**
+   * The deep container check for READY files that passed only the boot size check, run after init
+   * with a small worker pool. A corrupt file is handled as boot used to: the row fails as `invalid`
+   * (or `fileMissing`) and the file is deleted; an adopted orphan that fails is dropped entirely.
+   */
+  private async verifyReadyFiles(): Promise<void> {
+    const accountId = this.accountId;
+    const gen = this.gen;
+    if (!accountId || this.verifyGen === gen) return;
+    this.verifyGen = gen;
+    const queue = this.unverified;
+    this.unverified = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < queue.length && gen === this.gen) {
+        const songId = queue[next++];
+        await this.verifyOne(accountId, songId).catch(() => true);
+      }
+    };
+    await Promise.all(Array.from({ length: VERIFY_CONCURRENCY }, worker));
+  }
+
+  /**
+   * Deep-checks one READY file now, even one that already passed. Resolves false when the file was found
+   * corrupt or missing (the row is then failed, or dropped for an adopted orphan), true when it is valid
+   * or there is nothing to check.
+   */
+  async verifyLocalFile(songId: string): Promise<boolean> {
+    const accountId = this.accountId;
+    if (!accountId) return true;
+    return this.verifyOne(accountId, songId, true);
+  }
+
+  /** `force` re-reads a file even if it already passed this process (it may have been damaged since). */
+  private async verifyOne(accountId: string, songId: string, force = false): Promise<boolean> {
+    const gen = this.gen;
+    const row = this.rows.get(songId);
+    if (!row || row.status !== 'ready' || !row.fileUri) return true;
+    const uri = storage.resolveUri(accountId, row.fileUri);
+    const key = `${uri}|${row.bytes}`;
+    if (!force && this.verifiedFiles.has(key)) return true;
+    const file = new File(uri);
+    let valid: boolean;
+    try {
+      valid = await storage.validateAudioFile(file);
+    } catch {
+      // Unreadable now but present: leave it for the next check rather than delete a saved song.
+      if (file.exists) return true;
+      valid = false;
+    }
+    const sameFile = (r: DownloadRow | undefined) =>
+      r?.status === 'ready' && r.fileUri === row.fileUri && r.bytes === row.bytes;
+    if (gen !== this.gen || this.accountId !== accountId || !sameFile(this.rows.get(songId))) return true;
+    if (valid) {
+      this.verifiedFiles.add(key);
+      this.adoptedUnverified.delete(songId);
+      return true;
+    }
+    this.verifiedFiles.delete(key);
+    if (this.adoptedUnverified.delete(songId)) {
+      await this.serial(async () => {
+        if (this.accountId === accountId && sameFile(this.rows.get(songId))) await this.removeRows(accountId, [songId]);
+      });
+      return false;
+    }
+    this.patch(songId, { status: 'failed', error: file.exists ? 'invalid' : 'fileMissing', fileUri: null, bytes: 0 });
+    storage.deleteQuietly(file);
+    return false;
   }
 
   /** Stops every transfer and forgets the account (sign-out, account switch, database close). */
@@ -392,9 +486,11 @@ class DownloadEngine {
     for (const job of [...this.jobs.values(), ...this.suspended.values()]) this.stopJob(job, 'shutdown');
     this.jobs.clear();
     this.suspended.clear();
-    for (const t of [this.progressTimer, this.wakeTimer, this.reconcileTimer, this.gcTimer]) if (t) clearTimeout(t);
+    for (const t of [this.progressTimer, this.wakeTimer, this.reconcileTimer, this.gcTimer, this.verifyTimer]) if (t) clearTimeout(t);
     if (this.tickTimer) clearInterval(this.tickTimer);
-    this.progressTimer = this.wakeTimer = this.reconcileTimer = this.gcTimer = null;
+    this.progressTimer = this.wakeTimer = this.reconcileTimer = this.gcTimer = this.verifyTimer = null;
+    this.unverified = [];
+    this.adoptedUnverified = new Set();
     this.tickTimer = null;
     this.accountId = null;
     this.initFor = null;
@@ -663,13 +759,18 @@ class DownloadEngine {
       if (useSettings.getState().autoDownloadLiked && !this.pins.has(LIKED_KEY)) {
         await this.addPin(accountId, 'liked', normalizePinId('liked', 'all'));
       }
+      // One pass over the rows for the whole reconciliation. A pin's plan only changes rows tagged with
+      // that pin (plus the manual tag), so the other pins' lists stay valid; stale ids are skipped.
+      let indexed = this.rows;
+      let index = pinIndex(indexed);
       for (const key of [...this.pins]) {
         const p = parsePinKey(key);
         if (!p || this.accountId !== accountId) continue;
         if (!(await rowsDb.collectionExists(accountId, p.kind, p.id))) continue;
         const members = await rowsDb.collectionSongIds(accountId, p.kind, p.id);
         if (this.accountId !== accountId || !this.pins.has(key)) continue;
-        const plan = reconcilePin(key, members, this.rows, { removeStale: true, requeueInactive: false });
+        if (this.rows !== indexed) index = pinIndex((indexed = this.rows));
+        const plan = reconcilePin(key, members, this.rows, { removeStale: true, requeueInactive: false }, index.get(key) ?? []);
         await this.applyPlan(accountId, key, plan, { keepPending: true });
       }
       this.schedulePump();
@@ -773,7 +874,8 @@ class DownloadEngine {
     }
     toRemove.push(...plan.remove);
     for (const id of toRemove) changed.delete(id);
-    this.schedulePublish();
+    // An unchanged collection (the usual case after a sync) publishes nothing; removeRows publishes its own.
+    if (changed.size > 0) this.schedulePublish();
     await this.persist([...changed.values()]);
     if (toRemove.length > 0 && this.accountId === accountId) await this.removeRows(accountId, toRemove);
   }
@@ -1192,6 +1294,8 @@ class DownloadEngine {
           attempts: 0,
           retryAt: null,
         });
+        // transfer() deep-checked this file before moving it into place.
+        this.verifiedFiles.add(`${storage.resolveUri(accountId, rel)}|${outcome.bytes}`);
         this.schedulePump();
         if (job.facts) void this.saveArtFor(accountId, songId, job.facts);
         return;
@@ -1541,7 +1645,7 @@ onBeforeClose(() => engine.shutdown());
 onAfterOpen(() => engine.init().catch(() => undefined));
 
 export const downloads = {
-  /** Loads the current account's queue, verifies READY files and starts the drain. Idempotent. */
+  /** Loads the current account's queue, checks READY files exist at their recorded size and starts the drain. Idempotent. */
   init: (): Promise<void> => engine.init(),
   downloadSongs: (songIds: readonly string[], pin?: { kind: PinKind; id: string }): Promise<void> =>
     engine.downloadSongs(songIds, pin),
@@ -1556,6 +1660,11 @@ export const downloads = {
   pauseAll: (): void => engine.pauseAll(),
   resumeAll: (): void => engine.resumeAll(),
   reconcilePins: (): Promise<void> => engine.reconcilePins(),
+  /**
+   * Deep-checks a saved file now (e.g. after local playback failed). Resolves false when it was corrupt
+   * or missing: the row is then failed and `localFileFor` returns null, so the caller can stream instead.
+   */
+  verifyLocalFile: (songId: string): Promise<boolean> => engine.verifyLocalFile(songId),
   /** Synchronous READY lookup (file:// URI) for the player. */
   localFileFor: (songId: string): string | null => engine.localFileFor(songId),
   /** Saved 600 px artwork (file:// URI) for a coverArt id, used by CoverArt when offline. */

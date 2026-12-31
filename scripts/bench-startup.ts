@@ -1,5 +1,5 @@
 // Home data CPU workload only. Bun timings are not native startup or frame timings.
-// bun scripts/bench-startup.ts --baseline-root=/tmp/frozen-checkout [--out=/tmp/results.json]
+// bun scripts/bench-startup.ts --baseline-root=../baseline [--out=artifacts/results.json]
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { discoverShelves, notPlayedLately } from '../src/mixes/shelves';

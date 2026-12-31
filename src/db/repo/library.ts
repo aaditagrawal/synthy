@@ -3,7 +3,7 @@
 // transaction), so a batch commits or rolls back as a unit.
 import type { Album, Artist, Genre, Playlist, Song } from '@/api/types';
 
-import type { SQLiteDatabase } from '../core';
+import type { BindValue, SQLiteDatabase } from '../core';
 import {
   ALBUM_COLUMNS,
   ARTIST_COLUMNS,
@@ -20,7 +20,7 @@ import {
   type MappedAlbum,
   type MappedSong,
 } from '../mappers';
-import { deleteWhereIn, insertRows } from '../sql';
+import { buildInsert, chunk, deleteWhereIn, flattenRows, insertRows, rowsPerStatement, type ConflictMode } from '../sql';
 import type { AlbumInfoRow, ArtistInfoRow } from '../types';
 
 export interface WriteCounts {
@@ -53,30 +53,79 @@ export function mapAlbums(albums: readonly Album[] | undefined, gen: number): Ma
   return out;
 }
 
+/**
+ * Upserts library rows keyed by `id` and returns the ids that were inserted or actually changed.
+ *
+ * A row whose stored values already equal the incoming ones (NULL-safe, `gen` aside) is skipped by
+ * the upsert's WHERE, so SQLite rewrites neither the row nor its secondary index entries. Such rows
+ * still get the incoming `gen` stamped by one narrow UPDATE that touches only the row and `*_gen`,
+ * so `pruneOlderGenerations` (and `writeArtistsMissing`) see every row this write covered exactly
+ * as if it had been rewritten.
+ */
+async function upsertChanged<R extends Record<string, BindValue>>(
+  conn: SQLiteDatabase,
+  table: 'songs' | 'albums' | 'artists',
+  columns: readonly (keyof R & string)[],
+  rows: readonly R[],
+  update?: readonly string[],
+): Promise<Set<string>> {
+  const changed = new Set<string>();
+  if (rows.length === 0) return changed;
+  const set = update ?? columns.filter((c) => c !== 'id');
+  const conflict: ConflictMode = { kind: 'upsert', target: ['id'], update, whereChanged: set.filter((c) => c !== 'gen') };
+  const per = rowsPerStatement(columns.length);
+  let full: string | null = null;
+  for (const part of chunk(rows, per)) {
+    const sql = part.length === per ? (full ??= `${buildInsert(table, columns, per, conflict)} RETURNING id`) : `${buildInsert(table, columns, part.length, conflict)} RETURNING id`;
+    for (const r of await conn.getAllAsync<{ id: string }>(sql, flattenRows(part, columns))) changed.add(r.id);
+  }
+  if (!set.includes('gen')) return changed;
+  const unchangedByGen = new Map<number, string[]>();
+  for (const r of rows) {
+    const id = r.id as string;
+    if (changed.has(id)) continue;
+    const g = Number(r.gen);
+    const list = unchangedByGen.get(g);
+    if (list) list.push(id);
+    else unchangedByGen.set(g, [id]);
+  }
+  for (const [g, ids] of unchangedByGen) {
+    await conn.runAsync(`UPDATE ${table} SET gen = ? WHERE gen IS NOT ? AND id IN (SELECT value FROM json_each(?))`, [g, g, JSON.stringify(ids)]);
+  }
+  return changed;
+}
+
+/**
+ * Upserts songs and their artist/genre links. Links are a pure function of columns the upsert
+ * compares (artists_json, extra_json, genres_json), so only inserted or changed songs have their
+ * links rewritten. If a mapper change ever derives different links from identical columns, a
+ * migration must force those rows to be rewritten. The same holds for albums (artists_json, genres_json).
+ */
 export async function writeSongs(conn: SQLiteDatabase, mapped: readonly MappedSong[]): Promise<number> {
   if (mapped.length === 0) return 0;
-  const ids = mapped.map((m) => m.record.id as string);
-  await insertRows(
+  const changed = await upsertChanged(
     conn,
     'songs',
     SONG_COLUMNS,
     mapped.map((m) => m.record),
-    { kind: 'upsert', target: ['id'] },
   );
+  if (changed.size === 0) return mapped.length;
+  const dirty = changed.size === mapped.length ? mapped : mapped.filter((m) => changed.has(m.record.id as string));
+  const ids = dirty.map((m) => m.record.id as string);
   await deleteWhereIn(conn, 'song_artists', 'song_id', ids);
   await deleteWhereIn(conn, 'song_genres', 'song_id', ids);
   await insertRows(
     conn,
     'song_artists',
     ['song_id', 'artist_id', 'role'],
-    mapped.flatMap((m) => m.links.artists),
+    dirty.flatMap((m) => m.links.artists),
     { kind: 'ignore' },
   );
   await insertRows(
     conn,
     'song_genres',
     ['song_id', 'genre'],
-    mapped.flatMap((m) => m.links.genres),
+    dirty.flatMap((m) => m.links.genres),
     { kind: 'ignore' },
   );
   return mapped.length;
@@ -84,40 +133,50 @@ export async function writeSongs(conn: SQLiteDatabase, mapped: readonly MappedSo
 
 export async function writeAlbums(conn: SQLiteDatabase, mapped: readonly MappedAlbum[]): Promise<number> {
   if (mapped.length === 0) return 0;
-  const ids = mapped.map((m) => m.record.id as string);
-  await insertRows(
+  const changed = await upsertChanged(
     conn,
     'albums',
     ALBUM_COLUMNS,
     mapped.map((m) => m.record),
-    { kind: 'upsert', target: ['id'] },
   );
-  await deleteWhereIn(conn, 'album_artists', 'album_id', ids);
-  await deleteWhereIn(conn, 'album_genres', 'album_id', ids);
-  await insertRows(
+  if (changed.size > 0) {
+    const dirty = changed.size === mapped.length ? mapped : mapped.filter((m) => changed.has(m.record.id as string));
+    const dirtyIds = dirty.map((m) => m.record.id as string);
+    await deleteWhereIn(conn, 'album_artists', 'album_id', dirtyIds);
+    await deleteWhereIn(conn, 'album_genres', 'album_id', dirtyIds);
+    await insertRows(
+      conn,
+      'album_artists',
+      ['album_id', 'artist_id'],
+      dirty.flatMap((m) => m.links.artists),
+      { kind: 'ignore' },
+    );
+    await insertRows(
+      conn,
+      'album_genres',
+      ['album_id', 'genre'],
+      dirty.flatMap((m) => m.links.genres),
+      { kind: 'ignore' },
+    );
+  }
+  // Year bounds come from the album's songs, which may have changed even when the album did not.
+  await updateAlbumYearBounds(
     conn,
-    'album_artists',
-    ['album_id', 'artist_id'],
-    mapped.flatMap((m) => m.links.artists),
-    { kind: 'ignore' },
+    mapped.map((m) => m.record.id as string),
   );
-  await insertRows(
-    conn,
-    'album_genres',
-    ['album_id', 'genre'],
-    mapped.flatMap((m) => m.links.genres),
-    { kind: 'ignore' },
-  );
-  await updateAlbumYearBounds(conn, ids);
   return mapped.length;
 }
 
 /** Navidrome filters by track release-year extrema, not AlbumID3.year (original year). */
 export async function updateAlbumYearBounds(conn: SQLiteDatabase, ids?: readonly string[]): Promise<void> {
-  await conn.runAsync(`UPDATE albums SET
-    min_year = COALESCE((SELECT MIN(s.year) FROM songs s WHERE s.album_id = albums.id AND s.year > 0), year),
-    max_year = COALESCE((SELECT MAX(s.year) FROM songs s WHERE s.album_id = albums.id AND s.year > 0), year)
-    ${ids ? 'WHERE id IN (SELECT value FROM json_each(?))' : ''}`, ids ? [JSON.stringify(ids)] : []);
+  const min = 'COALESCE((SELECT MIN(s.year) FROM songs s WHERE s.album_id = albums.id AND s.year > 0), year)';
+  const max = 'COALESCE((SELECT MAX(s.year) FROM songs s WHERE s.album_id = albums.id AND s.year > 0), year)';
+  // Only rows whose bounds move are written (the year indexes are not rewritten for the rest).
+  await conn.runAsync(
+    `UPDATE albums SET min_year = ${min}, max_year = ${max}
+     WHERE (min_year, max_year) IS NOT (${min}, ${max})${ids ? ' AND id IN (SELECT value FROM json_each(?))' : ''}`,
+    ids ? [JSON.stringify(ids)] : [],
+  );
 }
 
 const ARTIST_UPDATE_KEEP_FLAG = ARTIST_COLUMNS.filter((c) => c !== 'id' && c !== 'is_album_artist');
@@ -142,11 +201,7 @@ export async function writeArtists(
     records.push(r);
   }
   if (records.length === 0) return 0;
-  await insertRows(conn, 'artists', ARTIST_COLUMNS, records, {
-    kind: 'upsert',
-    target: ['id'],
-    update: albumArtistIds ? undefined : ARTIST_UPDATE_KEEP_FLAG,
-  });
+  await upsertChanged(conn, 'artists', ARTIST_COLUMNS, records, albumArtistIds ? undefined : ARTIST_UPDATE_KEEP_FLAG);
   return records.length;
 }
 
@@ -221,10 +276,10 @@ export async function writeStarred(conn: SQLiteDatabase, starred: StarredInput, 
       `UPDATE ${table} SET starred_at = NULL WHERE starred_at IS NOT NULL AND id NOT IN (SELECT id FROM starred WHERE kind = ?)`,
       [kind],
     );
+    const at = `(SELECT st.starred_at FROM starred st WHERE st.kind = ? AND st.id = ${table}.id)`;
     await conn.runAsync(
-      `UPDATE ${table} SET starred_at = (SELECT st.starred_at FROM starred st WHERE st.kind = ? AND st.id = ${table}.id)
-       WHERE id IN (SELECT id FROM starred WHERE kind = ?)`,
-      [kind, kind],
+      `UPDATE ${table} SET starred_at = ${at} WHERE id IN (SELECT id FROM starred WHERE kind = ?) AND starred_at IS NOT ${at}`,
+      [kind, kind, kind],
     );
   }
   return { songs: songs.length, albums: albums.length, artists };

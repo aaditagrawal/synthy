@@ -1,6 +1,6 @@
 // Live integration test against a disposable Navidrome test server.
 // Runs only when ND_TEST_URL, ND_TEST_USER and ND_TEST_PASSWORD are set, e.g.:
-//   set -a; source /tmp/shear-nd-test.env; set +a; bun test src/api/__tests__/live.test.ts
+//   bun --env-file=.env.test test src/api/__tests__/live.test.ts
 // Never point this at a real server: it creates/deletes playlists, stars/unstars a song,
 // reports playback and overwrites the saved play queue (restored afterwards).
 

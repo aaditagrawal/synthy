@@ -1,4 +1,4 @@
-// Invocation-only settings. Generated android/ stays owned by Expo and QA.
+// Invocation-only settings. Generated android/ stays managed by Expo.
 def releaseRoot = System.getenv('BEATLY_RELEASE_BUILD_DIR')
 if (!releaseRoot) throw new GradleException('BEATLY_RELEASE_BUILD_DIR is required')
 
@@ -16,7 +16,7 @@ gradle.beforeProject { project ->
                     if (task.devEnabled.get() || !task.hermesEnabled.get()) {
                         throw new GradleException('Release bundling requires --dev false and Hermes bytecode.')
                     }
-                    println 'Rill release bundle: --dev false; Hermes enabled; max-workers 2'
+                    println 'Synthy release bundle: --dev false; Hermes enabled; max-workers 2'
                 }
             }
         }
@@ -47,9 +47,9 @@ gradle.projectsEvaluated {
     def android = app.extensions.getByName('android')
     def signing = android.buildTypes.release.signingConfig
     if (signing == null || signing.name != 'release' || signing.storeFile == null || !signing.storeFile.isFile()) {
-        throw new GradleException('Rill release signing is missing. Restore the original signing properties and key.')
+        throw new GradleException('Synthy release signing is missing. Restore the original signing properties and key.')
     }
     if (!android.buildTypes.release.minifyEnabled || !android.buildTypes.release.shrinkResources) {
-        throw new GradleException('Rill release requires R8 and resource shrinking.')
+        throw new GradleException('Synthy release requires R8 and resource shrinking.')
     }
 }

@@ -8,8 +8,12 @@
 
 import { useEffect, useState } from 'react';
 
-import { dbEpoch, subscribe } from '@/db/core';
+import { dbEpoch, hasDb, subscribe } from '@/db/core';
 import { getSongsMap, type SongRow } from '@/db/repo/songs';
+
+import { queueDurationSuffix, upcomingFrom } from './queueWindow';
+
+const EMPTY_SUFFIX = new Float64Array(1);
 
 const CACHE_MAX = 3000;
 const EMPTY: ReadonlyMap<string, SongRow> = new Map();
@@ -100,4 +104,32 @@ export function useSongsMap(ids: readonly string[]): ReadonlyMap<string, SongRow
 export function useSong(id: string | null | undefined): SongRow | undefined {
   const map = useSongsMap(id ? [id] : []);
   return id ? (map.get(id) ?? cachedSong(id)) : undefined;
+}
+
+/**
+ * Seconds of queue audio after position `afterIndex` (Up Next total). One SQL pass per queue edit (or real
+ * song change: 'songs', e.g. a sync) builds duration suffix sums; a track change is then an array lookup.
+ * Play-count bumps do not re-read it. Keeps the previous sums while new ones are read.
+ */
+export function useUpcomingDuration(songIds: readonly string[], afterIndex: number): number {
+  const [suffix, setSuffix] = useState<Float64Array>(EMPTY_SUFFIX);
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => subscribe(['songs'], () => setGeneration((g) => g + 1)), []);
+  useEffect(() => {
+    if (!hasDb() || songIds.length === 0) return;
+    let alive = true;
+    const started = dbEpoch();
+    queueDurationSuffix(JSON.stringify(songIds))
+      .then((sums) => {
+        if (alive && started === dbEpoch()) setSuffix(sums);
+      })
+      .catch(() => {
+        // Database switching accounts: keep the last sums until the next run.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [songIds, generation]);
+  // Until a new queue's sums land, the previous ones give an estimate (0 past their end).
+  return songIds.length === 0 ? 0 : upcomingFrom(suffix, afterIndex);
 }

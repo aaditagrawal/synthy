@@ -117,9 +117,7 @@ export async function markOutboxFailed(id: string, retryAt?: number): Promise<vo
 export async function deleteOutbox(ids: string | readonly string[]): Promise<void> {
   const list = typeof ids === 'string' ? [ids] : [...ids];
   if (list.length === 0) return;
-  await transaction(async (conn) => {
-    for (const id of list) await conn.runAsync('DELETE FROM outbox WHERE id = ?', [id]);
-  });
+  await transaction((conn) => conn.runAsync('DELETE FROM outbox WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(list)]));
   invalidate('outbox');
 }
 

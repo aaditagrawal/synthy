@@ -124,8 +124,8 @@ export function useMixCatalog(): MixCatalog {
     // A sync touches many rows; reload once the burst settles. History is not watched here: a
     // finished song must not reshuffle the preview under the user (presets re-read it per tap).
     const later = debounce(() => setNonce((n) => n + 1), 600);
-    // READY membership invalidates songs. Transfer progress only changes downloads.
-    const off = subscribe(['songs', 'starred'], later);
+    // READY membership invalidates 'downloaded'. Transfer progress only changes 'downloads'.
+    const off = subscribe(['songs', 'starred', 'downloaded'], later);
     return () => {
       later.cancel();
       off();

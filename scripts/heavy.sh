@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs a memory-heavy command (whole-project tsc, full bun test, expo export, expo lint)
-# under a machine-wide lock so parallel agents cannot exhaust RAM together.
+# under a machine-wide lock to bound memory usage on shared build hosts.
 # Usage: scripts/heavy.sh <command...>     e.g. scripts/heavy.sh bunx tsc --noEmit -p .
-# Gradle builds use their own lock (/tmp/beatly-qa-build.lock) in scripts/build-android.sh and scripts/qa.
+# Gradle builds use their own lock (/tmp/beatly-qa-build.lock) in scripts/build-android.sh.
 set -euo pipefail
 [[ $# -gt 0 ]] || { echo 'usage: scripts/heavy.sh <command...>' >&2; exit 2; }
 

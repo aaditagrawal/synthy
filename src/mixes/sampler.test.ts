@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { seededRng } from './rng';
-import { DiverseWeightedSampler, SimpleDiverseSampler, UniformDiverseSampler, type WeightedSampler } from './sampler';
+import { DiverseWeightedSampler, SimpleDiverseSampler, SubsetGroups, UniformDiverseSampler, type WeightedSampler } from './sampler';
 
 type Ctor = new (
   w: ArrayLike<number>,
@@ -183,4 +183,33 @@ describe('UniformDiverseSampler', () => {
     expect([s.draw(rng), s.draw(rng), s.draw(rng)].sort()).toEqual([0, 1, 2]);
     expect(() => s.draw(rng)).toThrow();
   });
+});
+
+describe('SubsetGroups (catalog-wide groups looked up lazily)', () => {
+  test('a candidate subset draws exactly as with groups built from its own labels', () => {
+    for (let k = 0; k < 200; k++) {
+      const n = 20 + (k % 200);
+      const catalog = randomInput(1000 + k, n);
+      const rng = seededRng(k);
+      // Candidates: a random ordered subset of catalog positions.
+      const positions: number[] = [];
+      for (let p = 0; p < n; p++) if (rng.next() < 0.6) positions.push(p);
+      if (positions.length === 0) continue;
+      const pickAt = <T,>(xs: readonly T[]) => positions.map((p) => xs[p]);
+      const weights = pickAt(catalog.weights), artists = pickAt(catalog.artists), albums = pickAt(catalog.albums), focused = pickAt(catalog.focused);
+      const group = (labels: readonly string[]) => {
+        const m = new Map<string, number[]>();
+        labels.forEach((v, i) => { if (v) m.set(v, [...(m.get(v) ?? []), i]); });
+        return m;
+      };
+      const local = new Int32Array(n).fill(-1);
+      positions.forEach((p, i) => { local[p] = i; });
+      const groups = { artists: new SubsetGroups(group(catalog.artists), local), albums: new SubsetGroups(group(catalog.albums), local) };
+      const useFocus = k % 2 === 0;
+      const variety = [0, 0.35, 0.7, 1][k % 4];
+      const a = drawAll(new DiverseWeightedSampler(weights, artists, albums, useFocus ? focused : undefined), k, variety);
+      const b = drawAll(new DiverseWeightedSampler(weights, artists, albums, useFocus ? focused : undefined, undefined, groups), k, variety);
+      expect(b).toEqual(a);
+    }
+  }, 30_000);
 });

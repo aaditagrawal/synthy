@@ -1,5 +1,5 @@
 // Benchmarks the library sync against the disposable Navidrome test server.
-//   set -a; source /tmp/shear-nd-test.env; set +a; bun scripts/bench-sync.ts [runs]
+//   bun --env-file=.env.test scripts/bench-sync.ts [runs]
 // Uses the real SubsonicClient + sync engine with bun:sqlite standing in for expo-sqlite (same SQLite
 // 3.53 line), so the numbers are desktop/Bun numbers, not phone numbers. Never prints credentials.
 import { createHash, randomBytes } from 'node:crypto';
@@ -24,11 +24,11 @@ const URL_ = process.env.ND_TEST_URL;
 const USER = process.env.ND_TEST_USER;
 const PASS = process.env.ND_TEST_PASSWORD;
 if (!URL_ || !USER || !PASS) {
-  console.error('Set ND_TEST_URL, ND_TEST_USER and ND_TEST_PASSWORD (source /tmp/shear-nd-test.env).');
+  console.error('Set ND_TEST_URL, ND_TEST_USER and ND_TEST_PASSWORD.');
   process.exit(2);
 }
-if (/:4533\b/.test(URL_)) {
-  console.error('Refusing to benchmark against a real server (port 4533).');
+if (URL_ !== 'http://127.0.0.1:4545') {
+  console.error('Benchmarks require the disposable localhost:4545 fixture.');
   process.exit(2);
 }
 

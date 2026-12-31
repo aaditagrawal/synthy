@@ -364,7 +364,9 @@ test('READY membership invalidates cached mix input without catalog invalidation
   await seed();
   await tick();
   let changes = 0;
-  const stop = subscribe(['songs'], () => changes++);
+  let songs = 0;
+  const stop = subscribe(['downloaded'], () => changes++);
+  const stopSongs = subscribe(['songs'], () => songs++);
   try {
     await upsertDownload({ songId: 's0', status: 'queued' });
     await upsertDownload({ songId: 's0', status: 'downloading', bytes: 500 });
@@ -379,5 +381,7 @@ test('READY membership invalidates cached mix input without catalog invalidation
     await deleteDownloads(['s0']);
     await tick();
     expect(changes).toBe(2);
-  } finally { stop(); }
+    // Song rows themselves never change with a download.
+    expect(songs).toBe(0);
+  } finally { stop(); stopSongs(); }
 });

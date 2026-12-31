@@ -173,6 +173,83 @@ export function uniqueProfiles(tracks: readonly MixTrack[]): Profile[] {
   return out;
 }
 
+/** Positions in `ProfiledCatalog.profiles`, grouped by a non-blank spacing key. */
+export interface ProfileGroups {
+  artists: ReadonlyMap<string, readonly number[]>;
+  albums: ReadonlyMap<string, readonly number[]>;
+}
+
+/**
+ * Structures every mix over one catalog shares: distinct profiles (as `uniqueProfiles`), the id
+ * lookup, spacing groups and the listening model per history snapshot. Results are shared and must
+ * be treated as read-only.
+ */
+export class ProfiledCatalog {
+  readonly profiles: readonly Profile[];
+  readonly byId: ReadonlyMap<string, Profile>;
+  private groupCache: ProfileGroups | null = null;
+  private readonly listeningCache = new WeakMap<readonly ListenEvent[], { now: number; value: Listening }>();
+
+  constructor(tracks: readonly MixTrack[]) {
+    const profiles = uniqueProfiles(tracks);
+    const byId = new Map<string, Profile>();
+    for (const p of profiles) byId.set(p.track.id, p);
+    this.profiles = profiles;
+    this.byId = byId;
+  }
+
+  groups(): ProfileGroups {
+    if (this.groupCache) return this.groupCache;
+    const artists = new Map<string, number[]>();
+    const albums = new Map<string, number[]>();
+    const add = (target: Map<string, number[]>, key: string, i: number) => {
+      if (!key) return;
+      const list = target.get(key);
+      if (list) list.push(i);
+      else target.set(key, [i]);
+    };
+    this.profiles.forEach((p, i) => {
+      add(artists, p.artist, i);
+      add(albums, p.album, i);
+    });
+    this.groupCache = { artists, albums };
+    return this.groupCache;
+  }
+
+  /** `listening(byId, history, now)`, remembered for the latest `now` of each history array. */
+  listening(history: readonly ListenEvent[], now: number): Listening {
+    const hit = this.listeningCache.get(history);
+    if (hit && Object.is(hit.now, now)) return hit.value;
+    const value = listening(this.byId, history, now);
+    this.listeningCache.set(history, { now, value });
+    return value;
+  }
+}
+
+const catalogs = new WeakMap<readonly MixTrack[], { sourceLength: number; catalog: ProfiledCatalog }>();
+const mapCatalogs = new WeakMap<ReadonlyMap<string, MixTrack>, { size: number; tracks: readonly MixTrack[] }>();
+
+/**
+ * Shared catalog structures for a track array, memoized by array identity. Like the per-track
+ * profile cache this assumes inputs are not mutated after use; a length change rebuilds.
+ */
+export function profiledCatalog(tracks: readonly MixTrack[]): ProfiledCatalog {
+  const hit = catalogs.get(tracks);
+  if (hit && hit.sourceLength === tracks.length) return hit.catalog;
+  const catalog = new ProfiledCatalog(tracks);
+  catalogs.set(tracks, { sourceLength: tracks.length, catalog });
+  return catalog;
+}
+
+/** `[...map.values()]`, memoized by map identity (a size change rebuilds). */
+export function catalogValues(map: ReadonlyMap<string, MixTrack>): readonly MixTrack[] {
+  const hit = mapCatalogs.get(map);
+  if (hit && hit.size === map.size) return hit.tracks;
+  const tracks = [...map.values()];
+  mapCatalogs.set(map, { size: map.size, tracks });
+  return tracks;
+}
+
 export function uniqueById<T extends { id: string }>(items: readonly T[]): T[] {
   const seen = new Set<string>();
   const out: T[] = [];

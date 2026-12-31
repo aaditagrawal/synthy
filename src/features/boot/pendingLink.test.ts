@@ -22,7 +22,7 @@ describe('pendingHref', () => {
   });
 
   test('home, auth, modals, utilities and unknown paths are not remembered', () => {
-    for (const p of ['/', '', '/welcome', '/login', '/player', '/playlist-picker', '/dev-gallery', '/song-info', '/nope/1']) {
+    for (const p of ['/', '', '/welcome', '/login', '/player', '/playlist-picker', '/song-info', '/nope/1']) {
       expect(pendingHref(p)).toBeNull();
     }
   });

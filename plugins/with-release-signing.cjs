@@ -1,6 +1,6 @@
-// Signs Android release builds with the dedicated Rill key kept outside the repository.
-// The key lives at ~/.local/share/beatly/signing (override with BEATLY_SIGNING_PROPERTIES).
-// Never regenerate it: Unobtainium and installed copies are pinned to its certificate.
+// Signs Android release builds with the dedicated Synthy key kept outside the repository.
+// BEATLY_SIGNING_PROPERTIES may point to an external properties file.
+// Existing installs require the original certificate for updates.
 const { withAppBuildGradle } = require('expo/config-plugins');
 
 const MARKER = '// beatly-release-signing';
@@ -17,7 +17,7 @@ gradle.taskGraph.whenReady { graph ->
     if (graph.allTasks.any { it.project == project && it.name.toLowerCase(java.util.Locale.ROOT).contains('release') }) {
         def required = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']
         if (required.any { !beatlySigning[it] } || !file(beatlySigning['storeFile']).isFile()) {
-            throw new GradleException('Restore the original Rill release signing properties and key. Debug signing is forbidden for release.')
+            throw new GradleException('Restore the original Synthy release signing properties and key. Debug signing is forbidden for release.')
         }
     }
 }
@@ -29,7 +29,7 @@ androidComponents.finalizeDsl { dsl ->
     if (gradle.includes(MARKER)) {
       gradle = gradle.replace(/\/\/ beatly-release-signing[\s\S]*?(?=^android \{)/m, `${loader}\n`);
     } else {
-      if (!/^android \{/m.test(gradle)) throw new Error('Rill signing: Android Gradle template changed.');
+      if (!/^android \{/m.test(gradle)) throw new Error('Synthy signing: Android Gradle template changed.');
       gradle = gradle.replace(/^android \{/m, `${loader}\nandroid {`);
     }
 
@@ -54,7 +54,7 @@ androidComponents.finalizeDsl { dsl ->
     );
     gradle = gradle.replace(/(release \{[^{}]*?)signingConfig signingConfigs\.debug/m, '$1signingConfig signingConfigs.release');
     if (!/signingConfigs \{\s*release \{/m.test(gradle) || !/release \{[^{}]*?signingConfig signingConfigs\.release/m.test(gradle)) {
-      throw new Error('Rill signing: release configuration could not be applied to the Android Gradle template.');
+      throw new Error('Synthy signing: release configuration could not be applied to the Android Gradle template.');
     }
 
     cfg.modResults.contents = gradle;

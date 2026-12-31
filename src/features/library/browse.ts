@@ -36,7 +36,9 @@ export interface BrowseDef {
 }
 
 const ALBUM_TABLES: readonly TableName[] = ['albums', 'starred'];
-const HISTORY_TABLES: readonly TableName[] = ['history', 'songs', 'albums'];
+// Local play bumps invalidate only 'plays' (not 'albums'), so play-ordered lists subscribe to it.
+const PLAYED_ALBUM_TABLES: readonly TableName[] = ['albums', 'starred', 'plays'];
+const HISTORY_TABLES: readonly TableName[] = ['history', 'songs', 'albums', 'plays'];
 
 export const BROWSE_DEFS: Record<BrowseKind, BrowseDef> = {
   trending: {
@@ -69,7 +71,7 @@ export const BROWSE_DEFS: Record<BrowseKind, BrowseDef> = {
     title: 'Most played',
     shape: 'albums',
     layout: 'grid',
-    tables: ALBUM_TABLES,
+    tables: PLAYED_ALBUM_TABLES,
     empty: { title: 'No plays yet', body: 'Your most played albums show up here.' },
   },
   random: {

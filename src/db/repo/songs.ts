@@ -3,7 +3,7 @@ import type { BindValue } from '../core';
 import type { ArtistRef } from '@/api/types';
 import { db } from '../core';
 import { parseJson, rowToSong, rowToSongInfo, SONG_SELECT, type SongDbRow } from '../mappers';
-import { orderBy, paging, type SortSpec } from '../sql';
+import { lookupBeatsScan, orderBy, paging, type SortSpec } from '../sql';
 import type { SongInfoRow, SongRow } from '../types';
 
 export type { SongInfoRow, SongRow } from '../types';
@@ -60,18 +60,34 @@ export const SONG_SORTS: Record<SongSort, SortSpec> = {
   random: { sql: 'random()', dir: 'asc' },
 };
 
+/**
+ * How the artist and genre filters are written. By default the matching ids are looked up through
+ * the link-table indexes, which is fastest for counts and for small artists or genres. `scan*`
+ * instead probes each row while walking the sort index, which is faster when the filter matches a
+ * large part of the library and only one page is wanted (see `songFilterPlan`).
+ */
+export interface SongFilterPlan {
+  scanArtist?: boolean;
+  scanGenre?: boolean;
+}
+
 /** Builds the WHERE clause for a song filter (alias `s`). Pure. */
-export function songWhere(f: SongFilter): { sql: string; params: BindValue[] } {
+export function songWhere(f: SongFilter, plan: SongFilterPlan = {}): { sql: string; params: BindValue[] } {
   const parts: string[] = [];
   const params: BindValue[] = [];
   if (f.starredOnly) parts.push('s.starred_at IS NOT NULL');
   if (f.downloadedOnly) parts.push("EXISTS (SELECT 1 FROM downloads d WHERE d.song_id = s.id AND d.status = 'ready')");
   if (f.genre) {
-    parts.push('EXISTS (SELECT 1 FROM song_genres g WHERE g.song_id = s.id AND g.genre = ?)');
+    parts.push(plan.scanGenre
+      ? 'EXISTS (SELECT 1 FROM song_genres g WHERE g.song_id = s.id AND g.genre = ?)'
+      : 's.id IN (SELECT g.song_id FROM song_genres g WHERE g.genre = ?)');
     params.push(f.genre);
   }
   if (f.artistId) {
-    parts.push('(s.artist_id = ? OR EXISTS (SELECT 1 FROM song_artists sa WHERE sa.song_id = s.id AND sa.artist_id = ?))');
+    // An OR across two tables cannot use either index, so the lookup form unions the two id sets.
+    parts.push(plan.scanArtist
+      ? '(s.artist_id = ? OR EXISTS (SELECT 1 FROM song_artists sa WHERE sa.song_id = s.id AND sa.artist_id = ?))'
+      : 's.id IN (SELECT ss.id FROM songs ss WHERE ss.artist_id = ? UNION SELECT sa.song_id FROM song_artists sa WHERE sa.artist_id = ?)');
     params.push(f.artistId, f.artistId);
   }
   if (f.albumId) {
@@ -120,9 +136,26 @@ export async function getSongsMap(ids: readonly string[]): Promise<Map<string, S
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** Picks the faster form of the artist and genre filters for a page ending at row `window`. */
+export async function songFilterPlan(f: SongFilter, window: number, sort?: SongSort): Promise<SongFilterPlan> {
+  // A random order sorts every match anyway, so walking an index order never helps.
+  if ((!f.artistId && !f.genre) || sort === 'random') return {};
+  const r = await db().getFirstAsync<{ total: number | null; artist: number; genre: number }>(
+    `SELECT (SELECT max(rowid) FROM songs) AS total,
+       (SELECT count(*) FROM songs WHERE artist_id = ?) + (SELECT count(*) FROM song_artists WHERE artist_id = ?) AS artist,
+       COALESCE((SELECT song_count FROM genres WHERE name = ?), (SELECT count(*) FROM song_genres WHERE genre = ?)) AS genre`,
+    [f.artistId ?? '', f.artistId ?? '', f.genre ?? '', f.genre ?? ''],
+  );
+  const total = r?.total ?? 0;
+  return {
+    scanArtist: !!f.artistId && !lookupBeatsScan(r?.artist ?? 0, total, window),
+    scanGenre: !!f.genre && !lookupBeatsScan(r?.genre ?? 0, total, window),
+  };
+}
+
 export async function listSongs(opts: ListSongsOptions = {}): Promise<SongRow[]> {
-  const where = songWhere(opts);
   const { limit, offset } = paging(opts.limit, opts.offset, 100_000);
+  const where = songWhere(opts, await songFilterPlan(opts, offset + limit, opts.sort));
   const rows = await db().getAllAsync<SongDbRow>(
     `SELECT ${SONG_SELECT} FROM songs s ${where.sql} ORDER BY ${orderBy(opts.sort, SONG_SORTS, 'title', opts.dir)} LIMIT ? OFFSET ?`,
     [...where.params, limit, offset],
@@ -132,8 +165,8 @@ export async function listSongs(opts: ListSongsOptions = {}): Promise<SongRow[]>
 
 /** Ids only, same ordering as `listSongs` (cheap input for player.playSongs). */
 export async function listSongIds(opts: ListSongsOptions = {}): Promise<string[]> {
-  const where = songWhere(opts);
   const { limit, offset } = paging(opts.limit, opts.offset, 100_000);
+  const where = songWhere(opts, await songFilterPlan(opts, offset + limit, opts.sort));
   const rows = await db().getAllAsync<{ id: string }>(
     `SELECT s.id FROM songs s ${where.sql} ORDER BY ${orderBy(opts.sort, SONG_SORTS, 'title', opts.dir)} LIMIT ? OFFSET ?`,
     [...where.params, limit, offset],
@@ -185,11 +218,11 @@ export const ARTIST_SONG_SORTS: Record<ArtistSongSort, SortSpec> = {
 /** Songs where the artist is a track artist or album artist. */
 export async function artistSongs(artistId: string, opts: { sort?: ArtistSongSort; limit?: number } = {}): Promise<SongRow[]> {
   const { limit } = paging(opts.limit, 0, 100_000);
+  const where = songWhere({ artistId }, await songFilterPlan({ artistId }, limit));
   const rows = await db().getAllAsync<SongDbRow>(
-    `SELECT ${SONG_SELECT} FROM songs s
-     WHERE s.artist_id = ? OR EXISTS (SELECT 1 FROM song_artists sa WHERE sa.song_id = s.id AND sa.artist_id = ?)
+    `SELECT ${SONG_SELECT} FROM songs s ${where.sql}
      ORDER BY ${orderBy(opts.sort, ARTIST_SONG_SORTS, 'album')} LIMIT ?`,
-    [artistId, artistId, limit],
+    [...where.params, limit],
   );
   return rows.map(rowToSong);
 }

@@ -180,15 +180,17 @@ export function useHomeData(): HomeData {
   const queueLength = usePlayerStore((s) => s.queue.length);
   const queueTitle = usePlayerStore((s) => (s.queue.length ? (s.context?.title ?? 'Queue') : null));
 
+  // 'plays': the recently played and most played (rediscover) shelves follow local play bumps.
   const local = useDbQuery(
     ['home', 'shelves', accountId],
-    ['albums', 'history', 'songs', 'playlists', 'starred'],
+    ['albums', 'history', 'songs', 'playlists', 'starred', 'plays'],
     loadLocalShelves,
     { enabled: accountId !== null },
   );
+  // Offline, the daily mixtape lists READY downloads only, so it follows READY membership too.
   const mixes = useDbQuery(
     ['home', 'mixes', accountId, personalized, offline, musicFolderId],
-    ['songs', 'starred', 'history'],
+    offline ? ['songs', 'starred', 'history', 'downloaded'] : ['songs', 'starred', 'history'],
     () => loadMixShelves(accountId ?? '', personalized, { offline, musicFolderId }),
     { enabled: accountId !== null },
   );

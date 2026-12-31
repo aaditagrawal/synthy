@@ -39,7 +39,7 @@ function invalidateSoon(scope: 'all' | 'artwork' | 'history' | 'queue') {
     invalidations.clear();
   }, 350);
 }
-subscribe(['songs', 'albums', 'artists', 'genres', 'playlists', 'playlist_entries', 'starred'], () => invalidateSoon('all'));
+subscribe(['songs', 'albums', 'artists', 'genres', 'playlists', 'playlist_entries', 'starred', 'downloaded'], () => invalidateSoon('all'));
 subscribe(['artwork_cache'], () => invalidateSoon('artwork'));
 subscribe(['history'], () => invalidateSoon('history'));
 useSession.subscribe((state, previous) => {

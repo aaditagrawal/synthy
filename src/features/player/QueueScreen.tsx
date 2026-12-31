@@ -11,7 +11,7 @@ import { useThemedStyles } from '@/ui/theme';
 
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View, type ScrollViewProps } from 'react-native';
 import Animated, {
   scrollTo,
@@ -56,10 +56,10 @@ import {
   queueSongIds,
   resolveDragMove,
   stepMove,
-  totalDuration,
   upcoming,
 } from './queueOps';
-import { useSongsMap } from './useSongs';
+import { INITIAL_VISIBLE, rowWindow, visibleRange, windowSongIds, type RowRange } from './queueWindow';
+import { cachedSong, useSongsMap, useUpcomingDuration } from './useSongs';
 
 const EDGE_PX = 84;
 /** "Clear" is one 24 pt line tall; the slop makes the target 48 pt. */
@@ -74,6 +74,12 @@ type Row =
   | { kind: 'auto'; item: QueueItem; i: number }
   | { kind: 'earlierHeader'; count: number }
   | { kind: 'earlier'; item: QueueItem; index: number };
+
+function rowSongId(r: Row): string | null {
+  return r.kind === 'up' || r.kind === 'auto' || r.kind === 'earlier' ? r.item.songId : null;
+}
+
+const VIEWABILITY = { itemVisiblePercentThreshold: 1, minimumViewTime: 0 };
 
 function rowKey(r: Row): string {
   switch (r.kind) {
@@ -156,6 +162,8 @@ function LocalQueue({ version }: { version: number }) {
   const [sheet, setSheet] = useState<'sleep' | 'speed' | 'save' | 'clear' | null>(null);
   const [showEarlier, setShowEarlier] = useState(false);
   const [dragging, setDragging] = useState<{ pos: number; occurrenceId: string; songId: string; index: number } | null>(null);
+  // Block-aligned window of rows whose metadata is read (visible rows plus a margin), see queueWindow.ts.
+  const [win, setWin] = useState<RowRange>(() => rowWindow(INITIAL_VISIBLE, Number.MAX_SAFE_INTEGER));
 
   // --- drag machinery (UI thread) ---
   const drag = useQueueDragState();
@@ -289,15 +297,9 @@ function LocalQueue({ version }: { version: number }) {
 
   // --- rows ---
   const showAuto = autoplay && autoplayItems.length > 0;
-  const ids = [
-    ...(current ? [current.songId] : []),
-    ...next.map((n) => n.item.songId),
-    ...(showAuto ? autoplayItems.map((a) => a.songId) : []),
-    ...(showEarlier ? earlier.map((e) => e.item.songId) : []),
-  ];
-  const songs = useSongsMap(ids);
-  const upcomingSec = totalDuration(next.map((n) => songs.get(n.item.songId)?.duration));
-  const allIds = queueSongIds(queue);
+  const allIds = useMemo(() => queueSongIds(queue), [queue]);
+  // Up Next total: duration sums read in SQL once per queue edit, not a metadata read of every upcoming row.
+  const upcomingSec = useUpcomingDuration(allIds, index);
 
   const rows: Row[] = [{ kind: 'upHeader' }];
   if (next.length) for (const n of next) rows.push({ kind: 'up', item: n.item, index: n.index, pos: rows.length - 1 });
@@ -310,6 +312,20 @@ function LocalQueue({ version }: { version: number }) {
     rows.push({ kind: 'earlierHeader', count: earlier.length });
     if (showEarlier) for (const e of earlier) rows.push({ kind: 'earlier', item: e.item, index: e.index });
   }
+
+  // Metadata only for the rows on screen plus a margin (and the current and dragged songs). Rows outside the
+  // window fall back to the shared cache, then a skeleton, until they scroll into it.
+  const ids = windowSongIds(rows, win, rowSongId, [current?.songId, dragging?.songId]);
+  const fetched = useSongsMap(ids);
+  const songs = {
+    get: (id: string) => fetched.get(id) ?? cachedSong(id),
+  };
+  const onViewableItemsChanged = ({ viewableItems }: { viewableItems: { index: number | null; isViewable: boolean }[] }) => {
+    const visible = visibleRange(viewableItems);
+    if (!visible) return;
+    const want = rowWindow(visible, Number.MAX_SAFE_INTEGER);
+    setWin((w) => (w.first === want.first && w.last === want.last ? w : want));
+  };
 
   const renderItem = ({ item: r }: ListRenderItemInfo<Row>) => {
     switch (r.kind) {
@@ -461,7 +477,9 @@ function LocalQueue({ version }: { version: number }) {
             keyExtractor={rowKey}
             getItemType={(r) => r.kind}
             renderItem={renderItem}
-            extraData={songs}
+            extraData={fetched}
+            viewabilityConfig={VIEWABILITY}
+            onViewableItemsChanged={onViewableItemsChanged}
             ListHeaderComponent={header}
             ListFooterComponent={<View style={{ height: bottomPad + 16 }} />}
             renderScrollComponent={scroller.render}

@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { albumWhere } from './repo/albums';
 import { searchClause } from './repo/search';
 import { songWhere } from './repo/songs';
-import { buildInsert, chunk, flattenRows, orderBy, paging, placeholders, rowsPerStatement } from './sql';
+import { buildInsert, chunk, flattenRows, lookupBeatsScan, orderBy, paging, placeholders, rowsPerStatement } from './sql';
 
 test('buildInsert upsert updates every non-key column', () => {
   expect(buildInsert('t', ['id', 'a', 'b'], 2, { kind: 'upsert', target: ['id'] })).toBe(
@@ -60,6 +60,16 @@ test('songWhere and albumWhere compose filters with bound params', () => {
   const a = albumWhere({ artistId: 'ar1', playedOnly: true });
   expect(a.params).toEqual(['ar1', 'ar1']);
   expect(a.sql).toContain('a.play_count > 0');
+});
+
+test('lookupBeatsScan prefers the index lookup for small matches and deep pages', () => {
+  // 50k songs, first page of 150: crossover near 1,000 matches.
+  expect(lookupBeatsScan(40, 50_000, 150)).toBe(true);
+  expect(lookupBeatsScan(1000, 50_000, 150)).toBe(true);
+  expect(lookupBeatsScan(12_500, 50_000, 150)).toBe(false);
+  // Deeper pages make the walk longer, so lookup wins for larger matches.
+  expect(lookupBeatsScan(3000, 50_000, 1650)).toBe(true);
+  expect(lookupBeatsScan(0, 0, 150)).toBe(true);
 });
 
 test('searchClause builds one LIKE per token and rank params', () => {

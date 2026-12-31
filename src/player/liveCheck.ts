@@ -1,5 +1,5 @@
 /** Disposable Navidrome fixture only. Run: bun src/player/liveCheck.ts
- * Credentials stay in memory and are loaded from /tmp/shear-nd-test.env. No native/React imports.
+ * Provide ND_TEST_URL, ND_TEST_USER and ND_TEST_PASSWORD in the environment.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { login } from '../api/authCore';
@@ -7,19 +7,8 @@ import { SubsonicClient } from '../api/client';
 
 let stage = 'fixture configuration';
 
-function fixtureEnvironment(text: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const line of text.split('\n')) {
-    const match = /^(?:export\s+)?(ND_TEST_URL|ND_TEST_USER|ND_TEST_PASSWORD)=(.*)$/.exec(line.trim());
-    if (!match) continue;
-    const value = match[2];
-    result[match[1]] = /^(['"]).*\1$/.test(value) ? value.slice(1, -1) : value;
-  }
-  return result;
-}
-
 async function main(): Promise<void> {
-  const env = fixtureEnvironment(await Bun.file('/tmp/shear-nd-test.env').text());
+  const env = process.env;
   // A hard-coded destination gate prevents an environment typo from touching the real server.
   if (env.ND_TEST_URL !== 'http://127.0.0.1:4545') throw new Error('fixture destination mismatch');
   if (!env.ND_TEST_USER || !env.ND_TEST_PASSWORD) throw new Error('fixture credentials missing');

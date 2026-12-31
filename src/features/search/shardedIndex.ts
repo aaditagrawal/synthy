@@ -11,7 +11,7 @@
 // in the same order), so play counts, ratings or download membership changing a catalog table cost a
 // re-read and a string comparison, not a rebuild.
 
-import { FuzzyIndex, type SearchDoc, type SearchHit, type SearchKind } from '@/search/fuzzy';
+import { FuzzyIndex, FuzzyQueryMemo, type SearchDoc, type SearchHit, type SearchKind } from '@/search/fuzzy';
 
 export interface Shard {
   /** Catalog position of the shard's first document. */
@@ -121,9 +121,11 @@ export async function searchShards(
 ): Promise<SearchHit[]> {
   const tasks = createTaskScheduler(control);
   const lists: SearchHit[][] = [];
+  // Shards repeat artist and album texts and words; each distinct one is scored once per query.
+  const memo = new FuzzyQueryMemo();
   for (const shard of shards) {
     await tasks.step();
-    const hits = shard.idx.findHits(query, { kinds: opts.kinds, perKind: true, limit: opts.limit });
+    const hits = shard.idx.findHits(query, { kinds: opts.kinds, perKind: true, limit: opts.limit, memo });
     lists.push(hits.map((h) => ({ ...h, position: h.position + shard.offset })));
   }
   tasks.check();

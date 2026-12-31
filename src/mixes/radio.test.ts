@@ -2,8 +2,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { catalogMap } from './adapters';
 import { profileOf } from './profile';
-import { provenanceLabel, radioDiversity, radioFromServer, RADIO_LABELS, spaceByRank } from './radio';
-import { seededRng } from './rng';
+import { provenanceLabel, radioDiversity, radioFromServer, RADIO_LABELS, spaceByRank, weightedOrder } from './radio';
+import { seededRng, type Rng } from './rng';
+import { syntheticHistory, syntheticLibrary } from './synthetic';
 import type { ListenEvent, MixTrack } from './types';
 
 let n = 0;
@@ -381,4 +382,53 @@ describe('song radio diversity', () => {
     expect(radioDiversity({ songId: 's' }, 50)).toEqual({ artistMax: 4, albumMax: 2, seedArtistMax: 4, seedAlbumMax: 0 });
     expect(radioDiversity({ songId: 's' }, 10)).toEqual({ artistMax: 2, albumMax: 1, seedArtistMax: 2, seedAlbumMax: 0 });
   });
+});
+
+describe('radio top-k order and shared catalog profiles', () => {
+  /** The previous full sort: keys drawn in input order, stable descending sort. */
+  const sortedOrder = <T extends { weight: number }>(items: T[], rng: Rng): T[] =>
+    items.map((x) => ({ x, k: Math.log(Math.max(rng.next(), 1e-12)) / x.weight })).sort((a, b) => b.k - a.k).map((e) => e.x);
+
+  test('lazy heap order equals the stable full sort, including ties, and draws the same keys', () => {
+    for (let k = 0; k < 300; k++) {
+      const r = seededRng(k);
+      const n = r.int(0, 400);
+      // Few distinct weights and (for odd k) a coarse rng force many equal keys.
+      const items = Array.from({ length: n }, (_, i) => ({ i, weight: [1, 2, 0.5, 1e-9, 1e6][r.int(0, k % 2 ? 1 : 4)] }));
+      const coarse = (seed: number): Rng => {
+        const base = seededRng(seed);
+        return { ...base, next: () => (k % 2 ? Math.floor(base.next() * 4) / 4 : base.next()) };
+      };
+      const a = coarse(k), b = coarse(k);
+      expect([...weightedOrder(items, a)].map((x) => x.i)).toEqual(sortedOrder(items, b).map((x) => x.i));
+      expect(a.next()).toBe(b.next()); // the same number of draws were consumed
+    }
+  }, 30_000);
+
+  test('repeated radio over one catalog map equals radio over fresh copies', () => {
+    const NOW = Date.UTC(2026, 9, 25, 12);
+    const NAMES = ['夜に駆ける', '봄날', 'Beyoncé', 'Sigur Rós', ''];
+    const lib = syntheticLibrary(2500, { seed: 5 }).map((t, i) =>
+      i % 6 ? { ...t, accountId: 'acct', musicFolderId: 1 + (i % 2) }
+        : { ...t, artist: NAMES[i % 5], albumArtist: NAMES[i % 5], album: `${NAMES[i % 5]} 1`, accountId: 'acct', musicFolderId: 1 });
+    const history = syntheticHistory(lib, 1200, NOW, { seed: 6 });
+    const shared = catalogMap(lib);
+    for (let k = 0; k < 24; k++) {
+      const t = lib[(k * 131) % lib.length];
+      const seedRef = [{ songId: t.id }, { artistId: t.artistId }, { albumId: t.albumId }][k % 3];
+      const server = lib.slice(k * 10, k * 10 + (k % 4) * 8).map((x) => x.id);
+      const queue = new Set(lib.slice(500 + k, 510 + k).map((x) => x.id));
+      const opts = {
+        history: k % 4 === 3 ? [] : history, now: NOW, variety: (k * 23) % 101, allowLibraryFill: k % 3 === 0, avoidRecent: k % 2 === 0,
+        ...(k % 5 === 0 ? { scope: { accountId: 'acct', musicFolderId: 1, offline: false, readyIds: new Set<string>() } } : {}),
+        ...(k % 7 === 0 ? { filters: { genre: 'Rock' } } : {}),
+      };
+      const cap = [10, 50, 120][k % 3];
+      const cached = radioFromServer(seedRef, server, shared, queue, cap, seededRng(k), opts);
+      const again = radioFromServer(seedRef, server, shared, queue, cap, seededRng(k), opts);
+      const fresh = radioFromServer(seedRef, server, catalogMap(lib.map((x) => ({ ...x }))), queue, cap, seededRng(k), { ...opts, history: opts.history.map((e) => ({ ...e })) });
+      expect(again).toEqual(cached);
+      expect(cached).toEqual(fresh);
+    }
+  }, 60_000);
 });

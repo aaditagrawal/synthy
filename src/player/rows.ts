@@ -8,7 +8,8 @@ import { getSongsMap } from '../db/repo/songs';
 import type { SongRow } from '../db/types';
 import { isOfflineNow } from '../downloads/network';
 import { getAccount, getClientOrNull } from '../state/session';
-import { songIdSet, type QueueModel } from './queue';
+import type { QueueModel } from './queue';
+import { retainedSongIds } from './rowRetain';
 
 const MAX_ROWS = 3000;
 const MAX_REMOTE_LOOKUPS = 40;
@@ -117,10 +118,15 @@ export class SongRowCache {
     }
   }
 
-  /** Drops rows that are no longer referenced once the cache grows past its bound. */
-  retain(model: QueueModel): void {
+  /**
+   * Once the cache grows past its bound, keeps only rows near the current item (plus `extra`, e.g. autoplay
+   * suggestions) and drops the rest. The cost is bounded by the cache and window sizes, never by the queue
+   * length: a whole-library queue no longer pins (and scans) every row. Rows dropped here are reloaded by
+   * `ensure` when their items come near again.
+   */
+  retain(model: QueueModel, extra: readonly string[] = []): void {
     if (this.rows.size <= MAX_ROWS) return;
-    const keep = songIdSet(model);
+    const keep = retainedSongIds(model, extra);
     for (const id of this.rows.keys()) if (!keep.has(id)) this.rows.delete(id);
   }
 }

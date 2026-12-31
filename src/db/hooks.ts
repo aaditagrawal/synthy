@@ -43,6 +43,22 @@ export interface DbQueryOptions {
   keepPreviousData?: boolean;
 }
 
+// Virtual keys (see core.ts): 'plays' for play-count / played-at bumps, 'downloaded' for READY membership.
+const PLAY_SORTS: ReadonlySet<string> = new Set(['playCount', 'recent']);
+
+/** True when a song/album list's order or filter depends on play counts or played-at. */
+export function dependsOnPlays(opts: { sort?: string; playedOnly?: boolean }): boolean {
+  return opts.playedOnly === true || (opts.sort !== undefined && PLAY_SORTS.has(opts.sort));
+}
+
+/** `base` plus 'plays' / 'downloaded' when the query reads them. */
+export function withReadKeys(base: readonly TableName[], reads: { plays?: boolean; downloaded?: boolean }): TableName[] {
+  const out = [...base];
+  if (reads.plays) out.push('plays');
+  if (reads.downloaded) out.push('downloaded');
+  return out;
+}
+
 const noopSubscribe = () => () => undefined;
 const noop = () => undefined;
 
@@ -78,7 +94,8 @@ export function useSong(id: string | null | undefined) {
 }
 
 export function useSongInfo(id: string | null | undefined) {
-  return useDbQuery(['songInfo', id], ['songs'], () => getSongInfo(id as string), { enabled: !!id });
+  // The info sheet shows the play count and last played time.
+  return useDbQuery(['songInfo', id], ['songs', 'plays'], () => getSongInfo(id as string), { enabled: !!id });
 }
 
 /** Songs for ids in order (queue, history). */
@@ -87,7 +104,7 @@ export function useSongsByIds(ids: readonly string[] | null | undefined) {
 }
 
 export function useSongList(opts: ListSongsOptions = {}) {
-  const tables: TableName[] = opts.downloadedOnly ? ['songs', 'downloads'] : ['songs'];
+  const tables = withReadKeys(['songs'], { plays: dependsOnPlays(opts), downloaded: opts.downloadedOnly });
   return useDbQuery(['songList', opts], tables, () => listSongs(opts));
 }
 
@@ -96,11 +113,13 @@ export function useAlbumSongs(albumId: string | null | undefined) {
 }
 
 export function useArtistSongs(artistId: string | null | undefined, opts: { sort?: ArtistSongSort; limit?: number } = {}) {
-  return useDbQuery(['artistSongs', artistId, opts], ['songs'], () => artistSongs(artistId as string, opts), { enabled: !!artistId });
+  return useDbQuery(['artistSongs', artistId, opts], withReadKeys(['songs'], { plays: dependsOnPlays(opts) }), () => artistSongs(artistId as string, opts), {
+    enabled: !!artistId,
+  });
 }
 
 export function useLikedSongs(opts: { sort?: LikedSort; dir?: 'asc' | 'desc'; limit?: number; downloadedOnly?: boolean } = {}) {
-  const tables: TableName[] = opts.downloadedOnly ? ['songs', 'starred', 'downloads'] : ['songs', 'starred'];
+  const tables = withReadKeys(['songs', 'starred'], { plays: opts.sort === 'playCount', downloaded: opts.downloadedOnly });
   return useDbQuery(['likedSongs', opts], tables, () => likedSongs(opts));
 }
 
@@ -119,7 +138,7 @@ export function useAlbumInfo(id: string | null | undefined) {
 }
 
 export function useAlbums(opts: ListAlbumsOptions = {}) {
-  const tables: TableName[] = opts.downloadedOnly ? ['albums', 'downloads'] : ['albums'];
+  const tables = withReadKeys(['albums'], { plays: dependsOnPlays(opts), downloaded: opts.downloadedOnly });
   return useDbQuery(['albums', opts], tables, () => listAlbums(opts));
 }
 
@@ -138,11 +157,11 @@ export function useRecentlyAddedAlbums(limit = 20) {
 }
 
 export function useRecentlyPlayedAlbums(limit = 20) {
-  return useDbQuery(['recentlyPlayed', limit], ['albums'], () => recentlyPlayedAlbums(limit));
+  return useDbQuery(['recentlyPlayed', limit], ['albums', 'plays'], () => recentlyPlayedAlbums(limit));
 }
 
 export function useMostPlayedAlbums(limit = 20) {
-  return useDbQuery(['mostPlayed', limit], ['albums'], () => mostPlayedAlbums(limit));
+  return useDbQuery(['mostPlayed', limit], ['albums', 'plays'], () => mostPlayedAlbums(limit));
 }
 
 /** Stable for the local day unless `seed` is given. */
@@ -151,23 +170,26 @@ export function useRandomAlbums(limit = 20, seed?: string | number) {
 }
 
 export function useAlbumsByGenre(genre: string | null | undefined, opts: { sort?: AlbumSort; dir?: 'asc' | 'desc'; limit?: number; offset?: number } = {}) {
-  return useDbQuery(['albumsByGenre', genre, opts], ['albums'], () => albumsByGenre(genre as string, opts), { enabled: !!genre });
+  // albumsByGenre sorts by play count unless told otherwise.
+  const plays = dependsOnPlays({ sort: opts.sort ?? 'playCount' });
+  return useDbQuery(['albumsByGenre', genre, opts], withReadKeys(['albums'], { plays }), () => albumsByGenre(genre as string, opts), { enabled: !!genre });
 }
 
 export function useHighestRatedAlbums(opts: Omit<ListAlbumsOptions, 'sort' | 'ratedOnly'> = {}) {
-  return useDbQuery(['highestRatedAlbums', opts], opts.downloadedOnly ? ['albums', 'downloads'] : ['albums'], () => highestRatedAlbums(opts));
+  return useDbQuery(['highestRatedAlbums', opts], withReadKeys(['albums'], { plays: dependsOnPlays(opts), downloaded: opts.downloadedOnly }), () => highestRatedAlbums(opts));
 }
 
 export function useAlbumsByYear(fromYear: number, toYear = fromYear, opts: Omit<ListAlbumsOptions, 'fromYear' | 'toYear'> = {}) {
-  return useDbQuery(['albumsByYear', fromYear, toYear, opts], opts.downloadedOnly ? ['albums', 'songs', 'downloads'] : ['albums', 'songs'], () => albumsByYear(fromYear, toYear, opts));
+  return useDbQuery(['albumsByYear', fromYear, toYear, opts], withReadKeys(['albums', 'songs'], { plays: dependsOnPlays(opts), downloaded: opts.downloadedOnly }), () => albumsByYear(fromYear, toYear, opts));
 }
 
 export function useAlbumsByDecade(decade: number, opts: Omit<ListAlbumsOptions, 'fromYear' | 'toYear'> = {}) {
-  return useDbQuery(['albumsByDecade', decade, opts], opts.downloadedOnly ? ['albums', 'songs', 'downloads'] : ['albums', 'songs'], () => albumsByDecade(decade, opts));
+  return useDbQuery(['albumsByDecade', decade, opts], withReadKeys(['albums', 'songs'], { plays: dependsOnPlays(opts), downloaded: opts.downloadedOnly }), () => albumsByDecade(decade, opts));
 }
 
 export function useTrendingAlbums(opts: { days?: number; limit?: number; fill?: boolean } = {}) {
-  return useDbQuery(['trendingAlbums', opts], ['history', 'albums', 'songs'], () => trendingAlbums(opts));
+  // Filled with most-played albums when history is short.
+  return useDbQuery(['trendingAlbums', opts], ['history', 'albums', 'songs', 'plays'], () => trendingAlbums(opts));
 }
 
 export function useStarredAlbums(opts: { sort?: AlbumSort; dir?: 'asc' | 'desc'; limit?: number } = {}) {
@@ -185,7 +207,7 @@ export function useArtistInfo(id: string | null | undefined) {
 }
 
 export function useArtists(opts: ListArtistsOptions = {}) {
-  const tables: TableName[] = opts.downloadedOnly ? ['artists', 'downloads'] : ['artists'];
+  const tables = withReadKeys(['artists'], { downloaded: opts.downloadedOnly });
   return useDbQuery(['artists', opts], tables, () => listArtists(opts));
 }
 
@@ -193,7 +215,7 @@ export function useAllArtists(opts: ListArtistsOptions = {}) { return useArtists
 export function useAlbumArtists(opts: ListArtistsOptions = {}) { return useArtists({ ...opts, albumArtistsOnly: true }); }
 
 export function useSongsByGenre(genre: string | null | undefined, opts: Omit<ListSongsOptions, 'genre'> = {}) {
-  return useDbQuery(['songsByGenre', genre, opts], opts.downloadedOnly ? ['songs', 'downloads'] : ['songs'],
+  return useDbQuery(['songsByGenre', genre, opts], withReadKeys(['songs'], { plays: dependsOnPlays(opts), downloaded: opts.downloadedOnly }),
     () => listSongs({ ...opts, genre: genre ?? '' }), { enabled: !!genre });
 }
 
@@ -212,7 +234,7 @@ export function usePlaylistSongs(id: string | null | undefined) {
 }
 
 export function usePlaylists(opts: ListPlaylistsOptions = {}) {
-  const tables: TableName[] = opts.downloadedOnly ? ['playlists', 'playlist_entries', 'downloads'] : ['playlists'];
+  const tables = withReadKeys(opts.downloadedOnly ? ['playlists', 'playlist_entries'] : ['playlists'], { downloaded: opts.downloadedOnly });
   return useDbQuery(['playlists', opts], tables, () => listPlaylists(opts));
 }
 
@@ -229,11 +251,13 @@ export function useGenres(opts: ListGenresOptions = {}) {
 }
 
 export function useTopGenres(limit = 12) {
-  return useDbQuery(['topGenres', limit], ['genres', 'albums'], () => topGenres(limit));
+  // Each genre's cover is its most played album.
+  return useDbQuery(['topGenres', limit], ['genres', 'albums', 'plays'], () => topGenres(limit));
 }
 
 export function useLibraryCounts() {
-  return useDbQuery(['libraryCounts'], ['songs', 'albums', 'artists', 'playlists', 'genres', 'starred', 'downloads'], libraryCounts);
+  // The downloaded count changes only with READY membership.
+  return useDbQuery(['libraryCounts'], ['songs', 'albums', 'artists', 'playlists', 'genres', 'starred', 'downloaded'], libraryCounts);
 }
 
 export function useRecentHistory(limit = 100) {

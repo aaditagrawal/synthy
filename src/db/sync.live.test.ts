@@ -1,6 +1,6 @@
 // Live sync against the disposable Navidrome test server (read-only use). Runs only when
 // ND_TEST_URL, ND_TEST_USER and ND_TEST_PASSWORD are set:
-//   set -a; source /tmp/shear-nd-test.env; set +a; bun test src/db/sync.live.test.ts
+//   bun --env-file=.env.test test src/db/sync.live.test.ts
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomBytes } from 'node:crypto';
 

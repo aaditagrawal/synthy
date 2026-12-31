@@ -104,9 +104,9 @@ const musicRoot = { uri: 'file:///account/music' };
 const artRoot = { uri: 'file:///account/art', exists: true,
   list: () => [...files.keys()].filter(uri => uri.startsWith('file:///account/art/')).map(uri => new FakeFile(uri)) };
 mock.module('../storage', () => ({
-  downloadsSupported: true, ensureDirs() {}, removePartFiles() {}, scanArt: () => new Map(),
+  downloadsSupported: true, ensureDirs() {}, removeArtPartFiles() {}, scanArt: () => new Map(),
   removeAccountFiles() { files.clear(); },
-  listMusicFiles: () => new Map([...files.keys()].filter(uri => uri.startsWith(`${musicRoot.uri}/`) && !uri.endsWith('.part')).map(uri => {
+  scanMusicFiles: () => new Map([...files.keys()].filter(uri => uri.startsWith(`${musicRoot.uri}/`) && !uri.endsWith('.part')).map(uri => {
     const f = new FakeFile(uri); return [f.name, f];
   })),
   availableBytes: () => 2 ** 30, musicDir: () => musicRoot,

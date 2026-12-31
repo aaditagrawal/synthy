@@ -124,7 +124,7 @@ session.setState({ account: { id: 'fixture-b' } }); setCurrentDb(second, 'fixtur
 await touchArtwork(second, ['another-cover'], 1);
 await runtime.initializeArtwork();
 assert.equal(runtime.cachedArtworkUri('fixture-a', 'visible-cover'), null);
-assert.deepEqual(Object.keys(runtime.useArtworkStore.getState().files), ['another-cover']);
+assert.deepEqual([...runtime.useArtworkStore.getState().files.keys()], ['another-cover']);
 
 // Registration can stop between batches. Completed batches remain valid, and the next pass adds only missing ids.
 runtime.holdAutomaticArtwork(true); appState('active');
@@ -176,7 +176,7 @@ assert.equal(runtime.cachedArtworkUri('fixture-b', 'another-cover'), null);
 const browsed = Array.from({ length: 205 }, (_, i) => `browsed-${i}`);
 for (const id of browsed) runtime.observeArtwork('fixture-c', id);
 await runtime.flushObserved();
-assert(browsed.every(id => Object.hasOwn(runtime.useArtworkStore.getState().revisions, id)));
+assert(browsed.every(id => runtime.useArtworkStore.getState().revisions.has(id)));
 
 // Android Auto browses while the phone is locked. Covers no phone screen cached are fetched in the background, once each.
 runtime.holdAutomaticArtwork(false); appState('background');

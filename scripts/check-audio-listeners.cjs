@@ -15,7 +15,7 @@ const cached = join(gradle, 'caches/modules-2/files-2.1/androidx.media3/media3-c
 const aar = readdirSync(cached).map(hash => join(cached, hash, `media3-common-${version}.aar`))
   .find(file => { try { return readFileSync(file).length > 0; } catch { return false; } });
 assert(aar, 'Media3 interface artifact is missing');
-const javap = join(process.env.JAVA_HOME || '/home/linuxbrew/.linuxbrew/opt/openjdk@21', 'bin/javap');
+const javap = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin/javap') : 'javap';
 const scratch = mkdtempSync(join(tmpdir(), 'rill-audio-listeners-'));
 
 function signatures(classpath, name) {

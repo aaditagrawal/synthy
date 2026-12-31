@@ -49,7 +49,7 @@ describe('normalizeServerUrl', () => {
     ['  HTTP://Example.COM:4533/  ', 'http://example.com:4533'],
     ['https://example.com:443/music/', 'https://example.com/music'],
     ['http://example.com:80', 'http://example.com'],
-    ['192.168.1.5:4533', 'http://192.168.1.5:4533'],
+    ['192.0.2.5:4533', 'http://192.0.2.5:4533'],
     ['localhost:4533', 'http://localhost:4533'],
     ['[::1]:4533', 'http://[::1]:4533'],
     ['https://h.example/nd/rest/ping.view?u=x&t=y', 'https://h.example/nd'],

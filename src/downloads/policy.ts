@@ -395,14 +395,18 @@ export function pickNext(
   slots: number,
 ): string[] {
   if (slots <= 0) return [];
-  const ready: QueueCandidate[] = [];
+  // One pass keeping the `slots` earliest entries (ties keep input order, like a stable sort).
+  const best: QueueCandidate[] = [];
   for (const r of rows) {
     if (r.status !== 'queued' || active.has(r.songId)) continue;
     if (r.retryAt !== null && r.retryAt > now) continue;
-    ready.push(r);
+    if (best.length >= slots && r.order >= best[best.length - 1].order) continue;
+    let at = best.length;
+    while (at > 0 && best[at - 1].order > r.order) at--;
+    best.splice(at, 0, r);
+    if (best.length > slots) best.pop();
   }
-  ready.sort((a, b) => a.order - b.order);
-  return ready.slice(0, slots).map((r) => r.songId);
+  return best.map((r) => r.songId);
 }
 
 /** Earliest future moment something becomes startable (retry deadline or drain hold), or null. */
@@ -684,6 +688,11 @@ export function reconcilePin(
   members: readonly string[],
   rows: ReadonlyMap<string, PinRowView>,
   opts: { removeStale: boolean; requeueInactive: boolean },
+  /**
+   * Ids of the rows tagged with `key`, in `rows` order (from `pinIndex`), so reconciling many pins does
+   * not scan every row once per pin. Stale entries (untagged or deleted rows) are skipped.
+   */
+  tagged?: Iterable<string>,
 ): PinPlan {
   const plan = emptyPlan();
   const memberSet = new Set<string>();
@@ -698,8 +707,9 @@ export function reconcilePin(
     if (!row.pinnedBy.includes(key)) plan.tag.push(id);
     if (opts.requeueInactive && (row.status === 'failed' || row.status === 'cancelled')) plan.requeue.push(id);
   }
-  for (const [id, row] of rows) {
-    if (memberSet.has(id) || !row.pinnedBy.includes(key)) continue;
+  for (const id of tagged ?? rows.keys()) {
+    const row = rows.get(id);
+    if (!row || memberSet.has(id) || !row.pinnedBy.includes(key)) continue;
     plan.untag.push(id);
     const others = row.pinnedBy.filter((k) => k !== key);
     if (others.length > 0) continue;
@@ -707,6 +717,20 @@ export function reconcilePin(
     else plan.keepAsManual.push(id);
   }
   return plan;
+}
+
+/** Row ids by pin tag, each list in `rows` order: one pass for a whole reconciliation. */
+export function pinIndex(rows: ReadonlyMap<string, PinRowView>): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const [id, row] of rows) {
+    for (const key of row.pinnedBy) {
+      const ids = out.get(key);
+      if (ids) {
+        if (ids[ids.length - 1] !== id) ids.push(id);
+      } else out.set(key, [id]);
+    }
+  }
+  return out;
 }
 
 /** Removing a pin: drop its tag everywhere; delete rows only it kept alive when asked to. */

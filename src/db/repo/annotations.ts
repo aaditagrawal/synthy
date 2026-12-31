@@ -15,15 +15,18 @@ export async function setStarredLocal(kind: StarKind, ids: string | readonly str
   if (list.length === 0) return;
   const table = TABLE[kind];
   const at = starredAt === null ? null : toIso(starredAt);
+  // One statement per table for the whole id list (json_each), not one native round trip per id.
+  const idsJson = JSON.stringify(list);
   await transaction(async (conn) => {
-    for (const id of list) {
-      await conn.runAsync(`UPDATE ${table} SET ${kind === 'playlist' ? 'local_starred_at' : 'starred_at'} = ? WHERE id = ?`, [at, id]);
-      if (kind === 'playlist') continue;
-      if (at === null) {
-        await conn.runAsync('DELETE FROM starred WHERE kind = ? AND id = ?', [kind, id]);
-      } else {
-        await conn.runAsync('INSERT OR REPLACE INTO starred (kind, id, starred_at) VALUES (?, ?, ?)', [kind, id, at]);
-      }
+    await conn.runAsync(
+      `UPDATE ${table} SET ${kind === 'playlist' ? 'local_starred_at' : 'starred_at'} = ? WHERE id IN (SELECT value FROM json_each(?))`,
+      [at, idsJson],
+    );
+    if (kind === 'playlist') return;
+    if (at === null) {
+      await conn.runAsync('DELETE FROM starred WHERE kind = ? AND id IN (SELECT value FROM json_each(?))', [kind, idsJson]);
+    } else {
+      await conn.runAsync('INSERT OR REPLACE INTO starred (kind, id, starred_at) SELECT DISTINCT ?, value, ? FROM json_each(?)', [kind, at, idsJson]);
     }
   }, conn);
   invalidate(table, 'starred');
@@ -53,9 +56,27 @@ export async function setPlaylistRating(client: SubsonicClient, id: string, rati
   if (isCurrentConn(conn) && dbEpoch() === epoch) await setRatingLocal('playlist', id, rating, conn);
 }
 
+export type PlayBumpListener = (songId: string, playedAtIso: string) => void;
+const playBumpListeners = new Set<PlayBumpListener>();
+
+/**
+ * Called after each committed `bumpPlay` with the song and its ISO play time, so in-memory caches of
+ * song rows (the player's radio catalog) can patch one entry instead of reloading the library.
+ */
+export function onPlayBumped(listener: PlayBumpListener): () => void {
+  playBumpListeners.add(listener);
+  return () => {
+    playBumpListeners.delete(listener);
+  };
+}
+
 /**
  * Mirrors a play the server is expected to count (after a successful `stopped` report or scrobble
  * submission): bumps the song's and its album's play count and last-played time.
+ *
+ * Emits only the narrow 'plays' key, not 'songs'/'albums': a play happens on nearly every track change
+ * and most song/album readers do not show play counts. Readers that sort, filter or show play counts
+ * or played-at subscribe to 'plays' as well.
  */
 export async function bumpPlay(songId: string, at: number | string = Date.now()): Promise<void> {
   const iso = toIso(at);
@@ -71,5 +92,12 @@ export async function bumpPlay(songId: string, at: number | string = Date.now())
       [iso, iso, songId],
     );
   });
-  invalidate('songs', 'albums');
+  invalidate('plays');
+  for (const l of [...playBumpListeners]) {
+    try {
+      l(songId, iso);
+    } catch {
+      // A cache patch must not fail the play report.
+    }
+  }
 }

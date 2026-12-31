@@ -175,6 +175,7 @@ mock.module('../mediaCache', () => ({
 mock.module('../../db/repo/lyrics', () => ({ getLyricsCache: async (id: string) => cachedLyrics.get(id) ?? null, putLyricsCache: async () => {} }));
 mock.module('../../db/repo/annotations', () => ({
   setStarredLocal: async (_kind: string, id: string) => { persistedLikes.push(id); }, bumpPlay: async () => {},
+  onPlayBumped: () => () => {},
 }));
 mock.module('../../db/repo/history', () => ({
   recordListen: async ({ songId }: { songId: string }) => { recordedListens.push(songId); await historyWait; },
@@ -1207,6 +1208,53 @@ assert.deepEqual(prefetches.at(-1)?.map(u => new URL(u).searchParams.get('id')),
 const prefetchCount = prefetches.length;
 currentPl.emit({ playing: true, currentTime: 3 }); await settle();
 assert.equal(prefetches.length, prefetchCount, 'an unchanged prefetch list is not resent');
+const upcoming = prefetches.at(-1)!;
+player.pause();
+assert.deepEqual(prefetches.at(-1), [], 'pause cancels the native cache worker without waiting for another status');
+currentPl.emit({ playing: false }); await settle();
+assert.equal(prefetches.length, prefetchCount + 1, 'a paused status does not cancel twice');
+player.play();
+currentPl.emit({ playing: true, currentTime: 4 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming, 'resume can prefetch the same URLs again');
+settings.setState({ gapless: false });
+const beforeProgress = prefetches.length;
+currentPl.emit({ playing: true, currentTime: 5 }); await settle();
+currentPl.emit({ playing: true, currentTime: 6 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming, 'full-track caching is independent of gapless playback');
+assert.equal(prefetches.length, beforeProgress, 'gapless off does not restart full-track prefetch on each tick');
+settings.setState({ gapless: true });
+currentPl.emit({ playing: false, isBuffering: true }); await settle();
+assert.deepEqual(prefetches.at(-1), [], 'active playback takes priority over speculative downloads');
+currentPl.emit({ playing: true, isBuffering: false }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming);
+const refreshed = account(session.getState().account.id);
+session.setState({ account: refreshed, client: makeClient(refreshed) });
+assert.deepEqual(prefetches.at(-1), [], 'a new session invalidates outstanding requests even for the same account');
+currentPl.emit({ playing: true, currentTime: 6 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming);
+player.setSleepTimer('endOfTrack');
+assert.deepEqual(prefetches.at(-1), [], 'end-of-track sleep has no upcoming streams to fetch');
+player.setSleepTimer(null);
+currentPl.emit({ playing: true, currentTime: 7 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming);
+player.stop();
+assert.deepEqual(prefetches.at(-1), [], 'unloading the player cancels even when there are no more statuses');
+player.play(); await settle();
+currentPl = playlists.at(-1)!;
+currentPl.emit({ playing: true, currentTime: 1 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming, 'the retained queue can refill after Stop');
+const replacement = player.playSongs(['pf-a', 'pf-b', 'pf-c', 'pf-d', 'pf-e']);
+assert.deepEqual(prefetches.at(-1), [], 'a replacement invalidates old work before asynchronous loading');
+await replacement; await settle();
+currentPl = playlists.at(-1)!;
+currentPl.emit({ playing: true, currentTime: 2 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming);
+player.clearQueue();
+assert.deepEqual(prefetches.at(-1), [], 'clearing the queue cancels native prefetch');
+await player.playSongs(['pf-a', 'pf-b', 'pf-c', 'pf-d', 'pf-e']); await settle();
+currentPl = playlists.at(-1)!;
+currentPl.emit({ playing: true, currentTime: 3 }); await settle();
+assert.deepEqual(prefetches.at(-1), upcoming);
 network.setState({ online: false, type: 'none', metered: false }); await settle();
 assert.deepEqual(prefetches.at(-1), [], 'losing the connection cancels prefetching');
 

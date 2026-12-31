@@ -28,11 +28,8 @@ async function firstPcm(input: string, seekSec = 0): Promise<number> {
 }
 
 async function main(): Promise<void> {
-  const env: Record<string, string> = {};
-  for (const line of (await Bun.file('/tmp/shear-nd-test.env').text()).split('\n')) {
-    const m = /^(?:export\s+)?(ND_TEST_URL|ND_TEST_USER|ND_TEST_PASSWORD)=(.*)$/.exec(line.trim());
-    if (m) env[m[1]] = /^(['"]).*\1$/.test(m[2]) ? m[2].slice(1, -1) : m[2];
-  }
+  const env = process.env;
+  if (!env.ND_TEST_USER || !env.ND_TEST_PASSWORD) throw new Error('fixture credentials missing');
   if (env.ND_TEST_URL !== 'http://127.0.0.1:4545') throw new Error('fixture destination mismatch');
   const clientName = 'beatly-stream-benchmark';
   const account = await login({ fetchImpl: fetch, clientName, randomSalt: () => randomBytes(16).toString('hex'),

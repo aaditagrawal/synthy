@@ -1,7 +1,7 @@
 /**
  * Global bottom chrome, mounted once by the root layout above the Stack: the mini player above the floating tab
- * bar (ui ChromeStack positions both over the bottom fade). Hidden on full-screen routes (player, auth, dev
- * gallery, playlist picker) and while a full-screen sheet holds a chrome lock.
+ * bar (ui ChromeStack positions both over the bottom fade). Hidden on full-screen routes (player, auth,
+ * playlist picker) and while a full-screen sheet holds a chrome lock.
  */
 import { router, usePathname, useSegments } from 'expo-router';
 import { memo, useCallback, useEffect, useState } from 'react';

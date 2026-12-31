@@ -33,7 +33,7 @@ export default function LikedScreen() {
   const repoSort = songRepoSort(sort, 'favorites');
   const songs = usePagedRows(
     `liked:${sort}`,
-    ['songs', 'starred'],
+    sort === 'mostPlayed' ? ['songs', 'starred', 'plays'] : ['songs', 'starred'],
     (offset, limit) => listSongs({ starredOnly: true, sort: repoSort, offset, limit }),
     { pageSize: 150 },
   );

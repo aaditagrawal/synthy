@@ -29,6 +29,138 @@ export interface FindOptions {
   ids?: ReadonlySet<string>;
   /** Apply `limit` to each kind separately (for grouped result screens). */
   perKind?: boolean;
+  /** Scores shared by every shard searched for one query; never changes results. */
+  memo?: FuzzyQueryMemo;
+}
+
+// Process-wide intern tables: equal normalized field texts (and words) in different indexes share
+// an id, so a per-query memo can address them by array index instead of hashing strings. Ids are
+// only meaningful within one generation; `clearFuzzyQueryCache`, or an index that would push a
+// table past MAX_INTERNED (a soft bound), starts a new one. Indexes intern lazily, only the texts
+// and words a query actually scores.
+const MAX_INTERNED = 1 << 20;
+
+/** Dense ids for code-point sequences (open addressing, FNV-1a); equal sequences share an id. */
+class SequenceIds {
+  private keys: (Int32Array | undefined)[] = new Array(1024);
+  private ids = new Int32Array(1024);
+  size = 0;
+
+  id(points: Int32Array): number {
+    if ((this.size + 1) * 2 > this.keys.length) this.resize(this.keys.length * 2);
+    const slots = this.keys.length - 1;
+    for (let j = hashPoints(points) & slots; ; j = (j + 1) & slots) {
+      const key = this.keys[j];
+      if (key === undefined) {
+        // Copy: a key must not keep a replaced shard's buffer alive.
+        this.keys[j] = points.slice();
+        this.ids[j] = this.size;
+        return this.size++;
+      }
+      if (samePoints(key, points)) return this.ids[j];
+    }
+  }
+
+  clear(): void {
+    this.size = 0;
+    this.resize(1024, true);
+  }
+
+  private resize(capacity: number, empty = false): void {
+    const keys = this.keys;
+    const ids = this.ids;
+    this.keys = new Array(capacity);
+    this.ids = new Int32Array(capacity);
+    if (empty) return;
+    const slots = capacity - 1;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      let j = hashPoints(key) & slots;
+      while (this.keys[j] !== undefined) j = (j + 1) & slots;
+      this.keys[j] = key;
+      this.ids[j] = ids[i];
+    }
+  }
+}
+
+function hashPoints(points: Int32Array): number {
+  let h = 0x811c9dc5 | 0;
+  for (let i = 0; i < points.length; i++) h = Math.imul(h ^ points[i], 16777619);
+  return h >>> 0;
+}
+
+function samePoints(a: Int32Array, b: Int32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// Field texts and words are normalized tokens, so code-point sequences and strings correspond one
+// to one: equal sequences mean equal text and equal scores.
+const interned = {
+  generation: 0,
+  texts: new SequenceIds(),
+  words: new SequenceIds(),
+};
+function resetInterned(): void {
+  interned.texts.clear();
+  interned.words.clear();
+  interned.generation++;
+}
+
+const UNSCORED = -0x80000000;
+
+class TermMemo {
+  /** Field score by interned text id; UNSCORED when unknown. */
+  private texts = new Int32Array(256).fill(UNSCORED);
+  /** Bounded word distance + 1 by interned word id; 0 when unknown. */
+  private words = new Int8Array(256);
+
+  score(textId: number): number {
+    return textId < this.texts.length ? this.texts[textId] : UNSCORED;
+  }
+  setScore(textId: number, score: number): void {
+    if (textId >= this.texts.length) {
+      const grown = new Int32Array(Math.max(textId + 1, this.texts.length * 2)).fill(UNSCORED);
+      grown.set(this.texts);
+      this.texts = grown;
+    }
+    this.texts[textId] = score;
+  }
+  /** Distance, or -1 when unknown. */
+  distance(wordId: number): number {
+    return wordId < this.words.length ? this.words[wordId] - 1 : -1;
+  }
+  setDistance(wordId: number, distance: number): void {
+    if (wordId >= this.words.length) {
+      const grown = new Int8Array(Math.max(wordId + 1, this.words.length * 2));
+      grown.set(this.words);
+      this.words = grown;
+    }
+    this.words[wordId] = distance + 1;
+  }
+}
+
+/**
+ * Per-query memo shared by the shards of one catalog search. A field's score for a term depends
+ * only on the term and the field's normalized text, and a word's distance only on the word, while
+ * shards repeat artist and album texts and words; each distinct text and word is scored once per
+ * query. Create one per search and drop it afterwards.
+ */
+export class FuzzyQueryMemo {
+  readonly generation = interned.generation;
+  private readonly terms = new Map<string, TermMemo>();
+
+  /** @internal Memo for one query term. */
+  forTerm(term: string): TermMemo {
+    let m = this.terms.get(term);
+    if (!m) {
+      m = new TermMemo();
+      this.terms.set(term, m);
+    }
+    return m;
+  }
 }
 
 // Screen adapters must set SearchDoc.kind at construction. For an Albums/Artists tab pass
@@ -58,7 +190,10 @@ const CACHE_SIZE = 16;
 // Every shard sees the same query. Share its bounded normalization work, while result
 // caches remain index-local so hits never cross accounts or catalog revisions.
 const parsedQueries = new Map<string, { terms: readonly string[]; key: string }>();
-export function clearFuzzyQueryCache(): void { parsedQueries.clear(); }
+export function clearFuzzyQueryCache(): void {
+  parsedQueries.clear();
+  resetInterned();
+}
 function parsedQuery(query: string) {
   if (query.length > MAX_QUERY_UNITS) return null;
   const cached = parsedQueries.get(query);
@@ -80,6 +215,22 @@ interface FuzzyData {
   maskHi: Uint32Array;
   fieldWords: Int32Array[];
   words: Int32Array[];
+}
+
+/** Word -> field postings and words grouped by code-point length. Built in memory on the first
+ * typo-eligible query (never persisted), so typo matches can be found before the field scan. */
+interface TypoPostings {
+  /** Fields containing word w are fields[start[w] .. start[w + 1]). */
+  start: Int32Array;
+  fields: Int32Array;
+  byLength: Map<number, Int32Array>;
+}
+
+/** Process-wide ids of this index's field texts and words (see `interned`); -1 until first used. */
+interface InternedIds {
+  generation: number;
+  texts: Int32Array;
+  words: Int32Array;
 }
 
 interface PackedIndex {
@@ -268,6 +419,8 @@ export class FuzzyIndex {
   private readonly docFields: Int32Array[];
   private readonly fieldTexts: string[] = [];
   private fuzzyData: FuzzyData | null = null;
+  private typoPostings: TypoPostings | null = null;
+  private internedIds: InternedIds | null = null;
   private readonly work = new Workspace();
   private readonly cache = new Map<string, SearchHit[]>();
 
@@ -520,6 +673,90 @@ export class FuzzyIndex {
     return data;
   }
 
+  private postings(): TypoPostings {
+    if (this.typoPostings) return this.typoPostings;
+    const d = this.data();
+    const wordCount = d.words.length;
+    const start = new Int32Array(wordCount + 1);
+    for (const fw of d.fieldWords) for (let k = 0; k < fw.length; k++) start[fw[k] + 1]++;
+    for (let w = 0; w < wordCount; w++) start[w + 1] += start[w];
+    const next = start.slice(0, wordCount);
+    const fields = new Int32Array(start[wordCount]);
+    for (let f = 0; f < d.fieldWords.length; f++) {
+      const fw = d.fieldWords[f];
+      for (let k = 0; k < fw.length; k++) fields[next[fw[k]]++] = f;
+    }
+    // Words grouped by length (ascending word id within a group), by counting sort.
+    let longest = 0;
+    for (let w = 0; w < wordCount; w++) longest = Math.max(longest, d.words[w].length);
+    const lengthStart = new Int32Array(longest + 2);
+    for (let w = 0; w < wordCount; w++) lengthStart[d.words[w].length + 1]++;
+    for (let l = 0; l <= longest; l++) lengthStart[l + 1] += lengthStart[l];
+    const byLengthOrder = new Int32Array(wordCount);
+    const fill = lengthStart.slice(0, longest + 1);
+    for (let w = 0; w < wordCount; w++) byLengthOrder[fill[d.words[w].length]++] = w;
+    const byLength = new Map<number, Int32Array>();
+    for (let l = 0; l <= longest; l++) if (lengthStart[l + 1] > lengthStart[l]) byLength.set(l, byLengthOrder.subarray(lengthStart[l], lengthStart[l + 1]));
+    this.typoPostings = { start, fields, byLength };
+    return this.typoPostings;
+  }
+
+  /** This index's interned ids for the current generation (-1 until first needed). */
+  private internIds(): InternedIds {
+    const current = this.internedIds;
+    if (current && current.generation === interned.generation) return current;
+    const wordCount = this.data().words.length;
+    if (interned.texts.size + this.fieldTexts.length > MAX_INTERNED || interned.words.size + wordCount > MAX_INTERNED) resetInterned();
+    this.internedIds = {
+      generation: interned.generation,
+      texts: new Int32Array(this.fieldTexts.length).fill(-1),
+      words: new Int32Array(wordCount).fill(-1),
+    };
+    return this.internedIds;
+  }
+
+  private textId(ids: InternedIds, f: number): number {
+    let id = ids.texts[f];
+    if (id < 0) ids.texts[f] = id = interned.texts.id(this.data().points[f]);
+    return id;
+  }
+
+  private wordId(ids: InternedIds, w: number): number {
+    let id = ids.words[w];
+    if (id < 0) ids.words[w] = id = interned.words.id(this.data().words[w]);
+    return id;
+  }
+
+  /**
+   * Computes the distance of every word within `allowed` length of the term into `wordScores`
+   * (offset by one; words of other lengths stay zero and are always over the bound) and returns a
+   * flag per field that contains a typo-matching word, reusing distances other shards found.
+   */
+  private typoFields(points: Int32Array, allowed: number, wordScores: Int32Array, memo: TermMemo | null, ids: InternedIds | null): Uint8Array {
+    const d = this.data();
+    const px = this.postings();
+    const out = new Uint8Array(this.fieldTexts.length);
+    for (let length = Math.max(1, points.length - allowed); length <= points.length + allowed; length++) {
+      const bucket = px.byLength.get(length);
+      if (!bucket) continue;
+      for (let b = 0; b < bucket.length; b++) {
+        const w = bucket[b];
+        let distance: number;
+        if (memo && ids) {
+          const id = this.wordId(ids, w);
+          distance = memo.distance(id);
+          if (distance < 0) {
+            distance = boundedDistance(points, d.words[w], allowed, this.work);
+            memo.setDistance(id, distance);
+          }
+        } else distance = boundedDistance(points, d.words[w], allowed, this.work);
+        wordScores[w] = distance + 1;
+        if (distance <= allowed) for (let q = px.start[w]; q < px.start[w + 1]; q++) out[px.fields[q]] = 1;
+      }
+    }
+    return out;
+  }
+
   private fuzzy(T: readonly string[], opts: FindOptions, limit: number): SearchHit[] {
     const active = this.active(opts);
     if (active.length === 0) return [];
@@ -541,37 +778,47 @@ export class FuzzyIndex {
       const points = codePoints(term);
       const [reqLo, reqHi] = mask(points);
       const allowed = points.length >= 8 ? 2 : points.length >= 4 ? 1 : 0;
-      // Zero means uncomputed; stored edit distances are offset by one.
+      // Typo matches are found first, from the words of nearby length. Zero means "not within
+      // `allowed` length"; stored edit distances are offset by one.
       const wordScores = new Int32Array(d.words.length);
+      const ids = opts.memo ? this.internIds() : null;
+      const memo = ids && opts.memo!.generation === ids.generation ? opts.memo!.forTerm(term) : null;
+      const typo = allowed > 0 ? this.typoFields(points, allowed, wordScores, memo, ids) : null;
       const fieldScores = new Int32Array(fieldCount);
       for (const f of selected) {
-        const text = this.fieldTexts[f];
-        const start = text.indexOf(term);
-        let score =
-          start >= 0 ? EXACT + (text === term ? 900 : start === 0 ? 700 : text.charCodeAt(start - 1) === SPACE ? 500 : 200) : NO_MATCH;
-        const fp = d.points[f];
-        if (
-          score === NO_MATCH &&
-          points.length >= 2 &&
-          fp.length <= MAX_FIELD_POINTS &&
-          ((d.maskLo[f] & reqLo) >>> 0) === reqLo &&
-          ((d.maskHi[f] & reqHi) >>> 0) === reqHi
-        ) {
-          score = subsequenceScore(points, fp, d.boundaries[f], this.work);
+        // Substring and subsequence matches need every term character in the field (terms and
+        // fields are normalized token text, so code points and UTF-16 substrings agree). A field
+        // failing the mask can only match by typo.
+        const maskOk = ((d.maskLo[f] & reqLo) >>> 0) === reqLo && ((d.maskHi[f] & reqHi) >>> 0) === reqHi;
+        const typoField = typo !== null && typo[f] === 1;
+        if (!maskOk && !typoField) {
+          fieldScores[f] = NO_MATCH;
+          continue;
         }
-        if (allowed > 0 && score < TYPO) {
+        const textId = memo ? this.textId(ids!, f) : -1;
+        if (memo) {
+          const known = memo.score(textId);
+          if (known !== UNSCORED) {
+            fieldScores[f] = known;
+            continue;
+          }
+        }
+        let score = NO_MATCH;
+        if (maskOk) {
+          const text = this.fieldTexts[f];
+          const start = text.indexOf(term);
+          if (start >= 0) score = EXACT + (text === term ? 900 : start === 0 ? 700 : text.charCodeAt(start - 1) === SPACE ? 500 : 200);
+          else if (points.length >= 2 && d.points[f].length <= MAX_FIELD_POINTS) score = subsequenceScore(points, d.points[f], d.boundaries[f], this.work);
+        }
+        if (typoField && score < TYPO) {
           const fw = d.fieldWords[f];
           for (let k = 0; k < fw.length; k++) {
-            const w = fw[k];
-            let distance = wordScores[w] - 1;
-            if (distance === UNCOMPUTED) {
-              distance = boundedDistance(points, d.words[w], allowed, this.work);
-              wordScores[w] = distance + 1;
-            }
-            if (distance <= allowed) score = Math.max(score, TYPO + (3 - distance) * 100);
+            const distance = wordScores[fw[k]] - 1;
+            if (distance !== UNCOMPUTED && distance <= allowed) score = Math.max(score, TYPO + (3 - distance) * 100);
           }
         }
         fieldScores[f] = score;
+        if (memo) memo.setScore(textId, score);
       }
       scores.push(fieldScores);
     }

@@ -21,7 +21,7 @@ const TAB_PATHS: Record<string, TabKey> = {
 };
 
 /** Routes that own the whole screen: no tab bar, no mini player. */
-const FULLSCREEN_PATHS = new Set(['/player', '/dev-gallery', '/playlist-picker', '/welcome', '/login']);
+const FULLSCREEN_PATHS = new Set(['/player', '/playlist-picker', '/welcome', '/login']);
 
 export function tabForPath(pathname: string): TabKey | null {
   return TAB_PATHS[normalizePath(pathname)] ?? null;

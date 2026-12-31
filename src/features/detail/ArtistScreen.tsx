@@ -82,7 +82,8 @@ export default function ArtistScreen() {
   const info = useLive(`artistInfo:${id}`, ['artist_info'], () => getArtistInfo(id), !!id);
   const albums = useLive(`artistAlbums:${id}`, ['albums'], () => artistAlbums(id), !!id);
   const appearsOn = useLive(`appearsOn:${id}`, ['albums', 'songs'], () => artistAppearsOn(id, 30), !!id);
-  const songs = useLive(`artistSongs:${id}`, ['songs', 'starred'], () => artistSongs(id, { sort: 'album' }), !!id);
+  // 'plays': the local Top songs fallback ranks by play count.
+  const songs = useLive(`artistSongs:${id}`, ['songs', 'starred', 'plays'], () => artistSongs(id, { sort: 'album' }), !!id);
   const refresh = useRefresh(id || null, () => refreshArtist(id, { maxAgeMs: 60 * 60_000 }));
 
   const a = artist.data ?? null;

@@ -2,13 +2,14 @@
 """Compare packaged Hermes bytes and Metro's embedded app sources with this checkout."""
 import hashlib
 import json
+import os
 import sys
 import zipfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 apk = Path(sys.argv[1]).resolve()
-release = root / 'artifacts/android-release/app'
+release = Path(os.environ.get('BEATLY_RELEASE_BUILD_DIR', root / 'artifacts/android-release')) / 'app'
 source_map = release / 'intermediates/sourcemaps/react/release/index.android.bundle.packager.map'
 local_bundle = release / 'generated/assets/react/release/index.android.bundle'
 

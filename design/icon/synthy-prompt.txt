@@ -1,3 +1,0 @@
-Built-in ImageGen, transparent background. The name changed to Synthy after generation.
-
-Create one original isometric 3D launcher glyph for Synthist, a personal music player. Sculpt a single chunky S-shaped synthesizer signal ribbon from brushed warm silver, with a saturated tangerine sidewall and two shallow parallel grooves following its top surface. Make the S legible and beautifully balanced in an orthographic three-quarter isometric view. Broad bevels, deliberate gaps, crisp silhouette at 48 px. Even diffuse studio lighting from all sides, no ground plane, cast shadow, backdrop, frame, letters beyond the sculptural S, or extra objects. Center the complete object with breathing room on true transparent alpha. Square composition.

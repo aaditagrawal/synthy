@@ -1,7 +1,5 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
-
 # dependencies
-node_modules/
+node_modules
 
 # Expo
 .expo/
@@ -14,6 +12,13 @@ expo-env.d.ts
 *.orig.*
 *.jks
 *.keystore
+*.aab
+*.apk
+*.idsig
+.gradle/
+.cxx/
+local.properties
+modules/*/android/build/
 *.p8
 *.p12
 *.key
@@ -37,8 +42,12 @@ yarn-error.*
 !.env.example
 keystore.properties
 
-# local design reference boards and crops
+# local tooling and design references
+.claude/
+.codex/
+.entire/
 /design/reference/
+*.log
 
 # Python caches
 __pycache__/
@@ -47,8 +56,6 @@ __pycache__/
 
 # typescript
 *.tsbuildinfo
-
-example
 
 # generated native folders
 /ios

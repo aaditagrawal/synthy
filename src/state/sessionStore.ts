@@ -65,8 +65,12 @@ export function createSessionStore(deps: SessionDeps) {
   }
   async function load(): Promise<void> {
     if (hydrated) return;
+    // Saved servers are independent of the account vault, so read them alongside it. Await the vault
+    // first so a vault failure still wins, as when the reads were sequential.
+    const savedRead = deps.secure.get(SERVERS_KEY);
+    savedRead.catch(() => undefined);
     const result = await vault.load();
-    const saved = await deps.secure.get(SERVERS_KEY).catch(() => { throw new CredentialStorageError('read'); });
+    const saved = await savedRead.catch(() => { throw new CredentialStorageError('read'); });
     manifest = result.manifest;
     store.setState({ retainedAccounts: manifest.accounts, savedServers: parseServers(saved), activeAccountId: manifest.activeAccountId });
     await activate(result.account, result.migratedAccountId === result.account?.id);

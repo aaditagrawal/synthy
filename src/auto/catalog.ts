@@ -130,7 +130,7 @@ function validNumber(text: string) {
 }
 
 const pages = new Map<string, { result: Promise<CarItem[]>; expires: number }>();
-subscribe(['songs', 'albums', 'artists', 'genres', 'playlists', 'playlist_entries', 'starred', 'artwork_cache'], () => pages.clear());
+subscribe(['songs', 'albums', 'artists', 'genres', 'playlists', 'playlist_entries', 'starred', 'artwork_cache', 'downloaded'], () => pages.clear());
 onNetworkAllowed(() => pages.clear());
 onNetworkBlocked(() => pages.clear());
 

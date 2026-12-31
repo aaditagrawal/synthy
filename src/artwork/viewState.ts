@@ -1,25 +1,39 @@
 import type { ArtworkRecord } from './repository';
 
+/**
+ * In-memory view of the covers the UI has observed this session. The maps are mutable and are
+ * updated in place, so a batch costs O(batch) however many covers the session has seen; copying
+ * them on every 100 ms batch grew quadratically over a long scroll. Readers must not hold on to
+ * the maps as snapshots. Subscribers learn about changes through the store's `version` counter.
+ */
 export interface ArtworkViewState {
   accountId: string | null;
-  revisions: Record<string, string>;
-  files: Record<string, string | null>;
+  /** Every key is in the working set, including covers with no local file yet ('' / null). */
+  revisions: Map<string, string>;
+  files: Map<string, string | null>;
 }
 
-/** Build one UI update per observed batch; unchanged covers preserve both map identities. */
-export function artworkViewPatch(state: ArtworkViewState, records: readonly ArtworkRecord[], accountId: string,
-  observed: boolean, resolve: (accountId: string, fileName: string | null) => string | null): Pick<ArtworkViewState, 'revisions' | 'files'> | null {
-  if (state.accountId !== accountId) return null;
-  let revisions = state.revisions;
-  let files = state.files;
+/**
+ * Apply one batch in place. Returns true only when a value that `useArtwork` reads changed, so the
+ * caller notifies subscribers. A newly observed cover with no local file joins the working set
+ * (a later manual check may publish its file) but reads the same as a missing key, so it alone
+ * does not notify.
+ */
+export function applyArtworkBatch(state: ArtworkViewState, records: readonly ArtworkRecord[], accountId: string,
+  observed: boolean, resolve: (accountId: string, fileName: string | null) => string | null): boolean {
+  if (state.accountId !== accountId) return false;
+  let changed = false;
   for (const record of records) {
+    const known = state.revisions.has(record.coverArt);
     // A manual check can cover thousands of disk entries outside the UI's working set.
-    if (!observed && !Object.hasOwn(state.revisions, record.coverArt)) continue;
+    if (!observed && !known) continue;
     const uri = resolve(accountId, record.fileName);
-    if (state.revisions[record.coverArt] === record.revision && state.files[record.coverArt] === uri) continue;
-    if (revisions === state.revisions) { revisions = { ...revisions }; files = { ...files }; }
-    revisions[record.coverArt] = record.revision;
-    files[record.coverArt] = uri;
+    const revision = state.revisions.get(record.coverArt) ?? '';
+    const file = state.files.get(record.coverArt) ?? null;
+    if (known && revision === record.revision && file === uri) continue;
+    state.revisions.set(record.coverArt, record.revision);
+    state.files.set(record.coverArt, uri);
+    if (revision !== record.revision || file !== uri) changed = true;
   }
-  return revisions === state.revisions ? null : { revisions, files };
+  return changed;
 }

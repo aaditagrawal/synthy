@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
 import { coverArtUrl, coverCacheKey, pickCoverSize } from '@/api/urls';
@@ -46,10 +46,15 @@ export function useCoverSource(coverArt: string | null | undefined, displayPt: n
   const base = account && coverArt ? coverCacheKey(account, coverArt, bucket) : null;
   const cacheKey = base && artwork.suffix ? `${base}:${artwork.suffix}` : base;
   const cachedPath = useCachedImagePath(offline && !localUri ? cacheKey : null);
+  // React Compiler does not memoize this call, and signing the URL (salt/token query pairs) ran on every render.
+  const uri = useMemo(
+    () => (account && coverArt && !localUri && !offline ? coverArtUrl(account, coverArt, bucket, undefined, artwork.suffix) : null),
+    [account, coverArt, bucket, artwork.suffix, localUri, offline],
+  );
   if (localUri) return { uri: null, cacheKey, localUri };
   if (!account || !coverArt || !cacheKey) return { uri: null, cacheKey: null, localUri: null };
   if (offline) return { uri: null, cacheKey: null, localUri: cachedPath };
-  return { uri: coverArtUrl(account, coverArt, bucket, undefined, artwork.suffix), cacheKey, localUri: null };
+  return { uri, cacheKey, localUri: null };
 }
 
 /**

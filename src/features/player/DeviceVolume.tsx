@@ -8,6 +8,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 
 import type { Device, Live } from '@/player/devices';
 import { sharedPlayback } from '@/player/outputs';
+import { volumeKeys } from '@/player/volumeKeys';
 import { Icon } from '@/ui/icons';
 import { fractionFromX } from '@/ui/seekModel';
 import { typography } from '@/ui/typography';
@@ -35,6 +36,7 @@ export function DeviceVolume({ state, item }: { state: Live; item: Device }) {
       pos.set(value);
       return;
     }
+    volumeKeys.cancel();
     const latest = ++seq.current;
     setRequested(level);
     void request.finally(() => {

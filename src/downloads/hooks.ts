@@ -1,6 +1,6 @@
 // React hooks over the download stores. Selectors return primitives (or stable row objects) so a
 // progress tick or another song's change never re-renders unrelated rows.
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import type { TableName } from '@/db/core';
 import { useDbQuery } from '@/db/hooks';
@@ -24,7 +24,7 @@ import {
   type PinKind,
 } from './policy';
 import { collectionSongIds } from './rows';
-import { storageUsage, type StorageUsage } from './storage';
+import { availableBytes, storageUsage, totalDiskBytes, type StorageUsage } from './storage';
 
 const NO_IDS: readonly string[] = [];
 
@@ -127,17 +127,35 @@ export function useDownloadEntries(): readonly DownloadRow[] {
   return useMemo(() => Object.values(entries), [entries]);
 }
 
-/** On-disk usage for the Storage settings section; re-measured when saved music changes. */
+/**
+ * On-disk usage for the Storage settings section. Saved music is the engine's tracked READY bytes
+ * (updated live); the artwork and image-cache folders are walked once when the screen mounts, since a
+ * directory size walks every file on the JS thread. Free space is re-read when saved music changes.
+ */
 export function useStorageUsage(): StorageUsage | null {
   const accountId = useDownloadsStore((s) => s.accountId);
   const readyBytes = useDownloadSummary((s) => s.readyBytes);
-  const artVersion = useDownloadsStore((s) => s.artVersion);
-  const query = useDbQuery(['storageUsage', accountId, readyBytes, artVersion], ['downloads'], async () => {
-    // Directory sizes walk the tree natively; measure after the frame that mounted the screen.
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    return storageUsage(accountId);
-  }, { enabled: !!accountId });
-  return query.data ?? null;
+  const [walked, setWalked] = useState<{ accountId: string; usage: StorageUsage } | null>(null);
+  const [disk, setDisk] = useState<{ freeBytes: number | null; totalBytes: number | null } | null>(null);
+  useEffect(() => {
+    if (!accountId) return;
+    // Measure after the frame that mounted the screen.
+    const timer = setTimeout(() => setWalked({ accountId, usage: storageUsage(accountId, { musicBytes: 0 }) }), 0);
+    return () => clearTimeout(timer);
+  }, [accountId]);
+  useEffect(() => {
+    if (!accountId) return;
+    const timer = setTimeout(() => {
+      const freeBytes = availableBytes();
+      const totalBytes = totalDiskBytes();
+      setDisk((prev) => (prev?.freeBytes === freeBytes && prev.totalBytes === totalBytes ? prev : { freeBytes, totalBytes }));
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [accountId, readyBytes]);
+  return useMemo(() => {
+    if (!accountId || walked?.accountId !== accountId) return null;
+    return { ...walked.usage, ...(disk ?? {}), musicBytes: readyBytes };
+  }, [accountId, walked, disk, readyBytes]);
 }
 
 // `version` is an explicit argument so memoization (React Compiler) re-runs the lookup when art changes.

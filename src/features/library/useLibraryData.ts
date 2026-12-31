@@ -14,15 +14,18 @@ import { usePagedRows, type PagedState } from './usePaged';
 
 // Download status changes (queued, running, failed) never change these rows: row badges read the
 // downloads store themselves. Only READY membership matters, for the Downloaded view, and the
-// downloads module already invalidates 'songs' exactly when READY membership changes (PERF-06).
+// downloads module invalidates 'downloaded' exactly when READY membership changes (PERF-06).
+// Local play bumps invalidate only 'plays', so the Most played sort subscribes to it.
 const SONG_TABLES: TableName[] = ['songs', 'starred'];
-const tablesFor = (base: TableName, view: LibraryView): TableName[] =>
-  view === 'downloaded' ? [base, 'starred', 'songs'] : [base, 'starred'];
+const tablesFor = (base: TableName, view: LibraryView, sort?: LibrarySort): TableName[] => [
+  ...(view === 'downloaded' ? [base, 'starred', 'songs', 'downloaded'] as TableName[] : [base, 'starred'] as TableName[]),
+  ...(sort === 'mostPlayed' ? ['plays'] as TableName[] : []),
+];
 
 export function useLibrarySongs(view: LibraryView, sort: LibrarySort, enabled: boolean): PagedState<SongRow> {
   return usePagedRows(
     `songs:${view}:${sort}`,
-    SONG_TABLES,
+    tablesFor('songs', view, sort),
     (offset, limit) =>
       listSongs({
         starredOnly: view === 'favorites',
@@ -38,7 +41,7 @@ export function useLibrarySongs(view: LibraryView, sort: LibrarySort, enabled: b
 export function useLibraryAlbums(view: LibraryView, sort: LibrarySort, enabled: boolean): PagedState<AlbumRow> {
   return usePagedRows(
     `albums:${view}:${sort}`,
-    tablesFor('albums', view),
+    tablesFor('albums', view, sort),
     (offset, limit) =>
       listAlbums({
         starredOnly: view === 'favorites',
@@ -108,7 +111,7 @@ export function useSongCount(filter: { starredOnly?: boolean; downloadedOnly?: b
         });
     };
     load();
-    const unsub = subscribe(SONG_TABLES, load);
+    const unsub = subscribe(downloadedOnly ? [...SONG_TABLES, 'downloaded'] : SONG_TABLES, load);
     return () => {
       alive = false;
       unsub();

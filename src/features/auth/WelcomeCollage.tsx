@@ -7,12 +7,7 @@ import { Icon } from '@/ui/icons';
 
 import { findCollageArt } from './collageArt';
 
-/**
- * Tilted cover collage behind the onboarding copy (board2 onboarding phone). Positions are in pt on
- * the 402 pt reference width and scale with the window. Real artwork comes from files saved on this
- * device; without any, abstract brand-gradient tiles are drawn instead (no bundled album art).
- */
-// Measured on design/reference/screens/onboarding.png (tile bounding boxes, screen-anchored like the board).
+// Positions scale from a 402 pt viewport. Show local covers when available and gradient tiles otherwise.
 const TILES = [
   { x: -30, y: 138, size: 160, rotate: '-8deg' },
   { x: 246, y: 124, size: 172, rotate: '9deg' },
@@ -21,7 +16,7 @@ const TILES = [
   { x: -34, y: 590, size: 158, rotate: '-14deg' },
 ] as const;
 
-/** Brand pairs bright enough to read through the dimming layer like the board's photos (mix card palette). */
+/** Contrasting pairs remain visible under the dimming layer. */
 const ABSTRACT: readonly (readonly [string, string])[] = [
   ['#F06BEA', '#5B2C6E'],
   ['#5A78FF', '#1D2150'],
@@ -73,7 +68,7 @@ export const WelcomeCollage = memo(function WelcomeCollage() {
           </View>
         );
       })}
-      {/* Dims the collage so the copy and buttons stay readable (sampled from the board). */}
+      {/* Dims the collage so the copy and buttons stay readable. */}
       <LinearGradient
         colors={['rgba(7,6,11,0.35)', 'rgba(7,6,11,0.55)', 'rgba(12,10,16,0.82)', 'rgba(20,16,24,0.9)']}
         locations={[0, 0.35, 0.6, 1]}
@@ -90,7 +85,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     opacity: 0.6,
   },
-  // Brand gradients are darker than the board's photos; show them stronger so the collage reads at the same weight.
+  // Give gradient tiles more contrast than cover photos.
   tileAbstract: { opacity: 0.9 },
   // A large faint disc, off-centre like a sleeve photo, so a tile reads as cover art rather than an empty square.
   abstract: { alignItems: 'flex-end', justifyContent: 'flex-end', padding: '6%' },

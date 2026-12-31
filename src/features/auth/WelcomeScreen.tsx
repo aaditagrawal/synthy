@@ -1,8 +1,3 @@
-/**
- * Onboarding (board2 left phone). Measured on the 402 x 874 reference: title cap tops at 309/348, tagline ~400,
- * three 270 x 48 pills at y 463/521/579 (10 pt apart), "or" at ~651 and the footer line at 681; the block sits
- * 145 pt above the home-indicator inset. Apple/Google/Email map to Navidrome / another server / the demo server.
- */
 import { router } from 'expo-router';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';

@@ -54,8 +54,9 @@ export function useProfileData(): {
   const accountId = useSession((s) => s.account?.id ?? null);
   const enabled = { enabled: accountId !== null };
   // Three queries so a download status change re-reads only the cheap counts, not playlists and history (PERF-06).
-  // READY membership changes also invalidate 'songs', which keeps the recent rows' download marks current.
-  const counts = useDbQuery(['profile', 'counts', accountId], ['songs', 'starred', 'artists', 'playlists', 'downloads'], libraryCounts, enabled);
+  // The counts follow READY membership ('downloaded'); the recent rows read their download marks from the
+  // downloads store, so they need neither 'downloaded' nor play-count bumps ('plays').
+  const counts = useDbQuery(['profile', 'counts', accountId], ['songs', 'starred', 'artists', 'playlists', 'downloaded'], libraryCounts, enabled);
   const playlists = useDbQuery(
     ['profile', 'playlists', accountId],
     ['playlists'],

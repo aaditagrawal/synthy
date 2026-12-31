@@ -374,3 +374,62 @@ describe('dailyMixtape', () => {
     expect(NOW - day.start).toBeLessThan(DAY + HOUR);
   });
 });
+
+describe('shared catalog structures (profiles, id map, spacing groups, listening)', () => {
+  // CJK, Korean, accented and blank artist/album names exercise every spacing-key path.
+  const NAMES = ['夜に駆ける', '봄날', 'Beyoncé', 'Sigur Rós', '月亮代表我的心', '사랑했나봐', ''];
+  const base = syntheticLibrary(3000, { seed: 21 }).map((t, i) => {
+    if (i % 5 !== 0) return t;
+    const name = NAMES[i % NAMES.length];
+    return { ...t, title: `${name} ${i}`, artist: name, albumArtist: name, album: i % 3 ? `${name} アルバム` : 'Unknown Album', languages: i % 2 ? ['ja'] : ['ko'] };
+  });
+  // Duplicate ids: first occurrence wins.
+  const lib = [...base, { ...base[10], title: 'duplicate' }, { ...base[20], title: 'duplicate' }];
+  const history = syntheticHistory(lib, 1500, NOW, { seed: 22 });
+  const copy = () => lib.map((t) => ({ ...t, genres: [...t.genres] }));
+  const modes = ['discovery', 'similar', 'favorites', 'rediscover', 'unplayed', 'random'] as const;
+
+  test('repeated mixes over the same arrays equal mixes over fresh copies, seed for seed', () => {
+    for (let k = 0; k < 36; k++) {
+      const mode = modes[k % modes.length];
+      const options = {
+        mode, limit: [10, 50, 200][k % 3], variety: (k * 17) % 101, avoidRecent: k % 2 === 0,
+        played: (['all', 'unplayed', 'played'] as const)[k % 3],
+        ...(mode === 'similar' ? { seedTrackId: lib[(k * 97) % lib.length].id } : {}),
+        ...(k % 4 === 0 ? { genre: 'Rock' } : {}),
+      };
+      const h = k % 3 === 2 ? history.slice(0, 700) : history;
+      // Listening decays with `now`; a changing clock must never reuse an older model.
+      const now = NOW + (k % 4) * 3 * DAY;
+      const cached = mix(lib, h, options, seededRng(k), now);
+      const again = mix(lib, h, options, seededRng(k), now);
+      const fresh = mix(copy(), h.map((e) => ({ ...e })), options, seededRng(k), now);
+      expect(again).toEqual(cached);
+      expect(cached).toEqual(fresh);
+      const ctx = { learnFromHistory: k % 5 !== 0, includeServerPlays: k % 2 === 0 ? undefined : false };
+      expect(runMix(lib, h, options, ctx, seededRng(k), now)).toEqual(runMix(copy(), [...h], options, ctx, seededRng(k), now));
+    }
+  }, 60_000);
+
+  test('daily mixtape and history evidence are reused without changing results', () => {
+    const ctx = { learnFromHistory: true };
+    for (let d = 0; d < 3; d++) {
+      const now = NOW + d * DAY;
+      const a = dailyMixtape(lib, history, ctx, { accountId: 'acct', now, limit: 30 });
+      const b = dailyMixtape(lib, history, ctx, { accountId: 'acct', now, limit: 30 });
+      const c = dailyMixtape(copy(), [...history], ctx, { accountId: 'acct', now, limit: 30 });
+      expect(b).toEqual(a);
+      expect(c).toEqual(a);
+    }
+    const withServer = lib.map((t, i) => (i % 7 === 0 ? { ...t, playedAt: NOW - i * HOUR } : t));
+    expect(historyFor(withServer, history, ctx)).toBe(historyFor(withServer, history, ctx));
+    expect(historyFor(withServer, history, ctx)).toEqual(historyFor([...withServer], history, ctx));
+  }, 60_000);
+
+  test('a catalog array that grows is re-profiled', () => {
+    const grown = lib.slice(0, 200);
+    expect(mix(grown, [], { mode: 'discovery', limit: 200 }, seededRng(1), NOW).eligibleCount).toBe(200);
+    grown.push(track({ starred: true }));
+    expect(mix(grown, [], { mode: 'favorites', limit: 200 }, seededRng(1), NOW).songIds).toContain(grown[200].id);
+  });
+});

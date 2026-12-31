@@ -70,6 +70,14 @@ async function seed(ids: string[]) {
   } catch (error) { await conn.execAsync('ROLLBACK'); throw error; }
 }
 
+// Current runtimes keep mutable Maps and a version counter; frozen checkouts may still use Records.
+type ViewMaps = Pick<ReturnType<typeof runtime.useArtworkStore.getState>, 'revisions' | 'files'>;
+function viewMaps(entries: [string, string][], files: [string, string][]): ViewMaps {
+  const mapped = runtime.useArtworkStore.getState().revisions instanceof Map;
+  return (mapped ? { revisions: new Map(entries), files: new Map(files) }
+    : { revisions: Object.fromEntries(entries), files: Object.fromEntries(files) }) as unknown as ViewMaps;
+}
+
 async function measure<T>(work: () => Promise<T>) {
   const before = { calls: conn.stats.calls, lookups, requests };
   let notifications = 0;
@@ -78,7 +86,10 @@ async function measure<T>(work: () => Promise<T>) {
   const offTables = subscribe(['artwork_cache'], () => { metadataInvalidations++; });
   const off = runtime.useArtworkStore.subscribe((state, previous) => {
     notifications++;
-    if (state.revisions !== previous.revisions || state.files !== previous.files) artworkNotifications++;
+    // Frozen checkouts without a version counter signal artwork changes by replacing the maps.
+    const now: { version?: number; revisions: unknown; files: unknown } = state;
+    const before: typeof now = previous;
+    if (now.version !== undefined ? now.version !== before.version : now.revisions !== before.revisions || now.files !== before.files) artworkNotifications++;
   });
   const start = performance.now();
   try {
@@ -94,11 +105,11 @@ try {
   const visible = Array.from({ length: 100 }, (_, i) => `visible-${i}`);
   await seed([...known, ...visible]);
   await runtime.initializeArtwork();
-  const revisions = Object.fromEntries(known.map(id => [id, 'same-revision']));
-  const files = Object.fromEntries(known.map(id => [id, `file:///${account.id}/${id}.img`]));
+  const revisions = known.map((id): [string, string] => [id, 'same-revision']);
+  const files = known.map((id): [string, string] => [id, `file:///${account.id}/${id}.img`]);
   const visibleRuns = [];
   for (let run = 0; run < 7; run++) {
-    runtime.useArtworkStore.setState({ revisions: { ...revisions }, files: { ...files } });
+    runtime.useArtworkStore.setState(viewMaps(revisions, files));
     visibleRuns.push(await measure(async () => {
       for (const id of visible) runtime.observeArtwork(account.id, id);
       await runtime.flushObserved();
@@ -114,8 +125,8 @@ try {
   setCurrentDb(conn, account.id);
   savedIds = Array.from({ length: 512 }, (_, i) => `saved-${i}`);
   await seed(savedIds); await runtime.initializeArtwork();
-  runtime.useArtworkStore.setState({ revisions: Object.fromEntries(savedIds.map(id => [id, 'same-revision'])),
-    files: Object.fromEntries(savedIds.map(id => [id, `file:///${account.id}/${id}.img`])) });
+  runtime.useArtworkStore.setState(viewMaps(savedIds.map(id => [id, 'same-revision']),
+    savedIds.map(id => [id, `file:///${account.id}/${id}.img`])));
   const warmPasses = [];
   for (let run = 0; run < 3; run++) warmPasses.push(await measure(() => runtime.revalidateArtwork()));
 

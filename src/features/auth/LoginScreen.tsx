@@ -1,9 +1,3 @@
-/**
- * "Welcome back!" (board3 Login phone). Measured on the 402 x 874 reference: title cap top 267, tagline ~317,
- * 282 x 48 fields at y 354/412, "Forgot password ?" right-aligned at 467, Log In 503-550, "or" ~575, ghost pill
- * at 600 and the footer line at 726, 102 pt above the home-indicator inset. Email → Server + Username fields,
- * Google/Email → demo server + saved servers, "Sign Up" → ask the server admin (Navidrome has no sign-up).
- */
 import * as WebBrowser from 'expo-web-browser';
 import { router, useLocalSearchParams } from 'expo-router';
 import { memo, useEffect, useRef, useState } from 'react';

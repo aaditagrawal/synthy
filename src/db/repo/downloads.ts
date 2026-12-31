@@ -131,7 +131,8 @@ export async function upsertDownload(patch: DownloadPatch): Promise<void> {
     return changed;
   });
   invalidate('downloads');
-  if (changed) invalidate('songs');
+  // READY membership is the only thing song/album/playlist readers see of a download row.
+  if (changed) invalidate('downloaded');
   if (patch.artUri !== undefined) invalidate('artwork_cache');
 }
 
@@ -145,7 +146,7 @@ export async function upsertDownloads(patches: readonly DownloadPatch[]): Promis
     return changed;
   });
   invalidate('downloads');
-  if (changed) invalidate('songs');
+  if (changed) invalidate('downloaded');
   if (patches.some(p => p.artUri !== undefined)) invalidate('artwork_cache');
 }
 
@@ -183,7 +184,7 @@ export async function deleteDownloads(songIds: readonly string[]): Promise<void>
       await conn.runAsync(`DELETE FROM downloads WHERE song_id IN (${placeholders(part.length)})`, part);
     }
   });
-  invalidate('downloads', 'songs');
+  invalidate('downloads', 'downloaded');
 }
 
 export async function deleteAllDownloads(): Promise<void> {
@@ -191,7 +192,7 @@ export async function deleteAllDownloads(): Promise<void> {
     await conn.runAsync('DELETE FROM downloads');
     await conn.runAsync('DELETE FROM download_pins');
   });
-  invalidate('downloads', 'download_pins', 'songs');
+  invalidate('downloads', 'download_pins', 'downloaded');
 }
 
 export interface DownloadStats {

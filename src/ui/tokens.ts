@@ -1,10 +1,6 @@
-// Synthy design tokens. Every value is measured from the Behance boards (design/reference/*.png)
-// on a 402 x 874 pt iPhone 16 Pro screen.
-// Pure module: no react-native imports, so it can be used from tests and non-UI code.
-
-/** Brand palette (Typography & Color board). */
+// Shared by UI and non-React code, including tests.
 export const palette = {
-  // Legacy token names retained for callers; the palette now uses purple and warm orange.
+  // Preserve the original token names for callers of the monochrome theme.
   pink: '#E8E8E8',
   magenta: '#535353',
   violet: '#353535',
@@ -32,7 +28,7 @@ export const colors = {
   sheetLyrics: '#333333',
   /** Translucent fills measured over the glow. */
   fillSubtle: 'rgba(255,255,255,0.06)', // search field, inactive chips, up-next sheet glass
-  fillChip: 'rgba(255,255,255,0.06)', // inactive chips: +7..12 levels over the glow (board1 Favorites)
+  fillChip: 'rgba(255,255,255,0.06)', // inactive chips: +7..12 levels over the glow
   fillButton: 'rgba(255,255,255,0.12)', // ghost buttons, round bubble buttons, bell
   fillField: 'rgba(255,255,255,0.14)', // login text fields
   fillPressed: 'rgba(255,255,255,0.08)',

@@ -75,6 +75,62 @@ describe('alphabetical index', () => {
     expect(aItems).toEqual(['3', '4']);
   });
 
+  // The previous implementation, kept verbatim as the oracle for the precompiled regex.
+  const ARTICLES = ['the', 'el', 'la', 'los', 'las', 'le', 'les', 'os', 'as', 'o', 'a'];
+  function referenceSortName(name: string): string {
+    const trimmed = name.trim();
+    const lower = trimmed.toLowerCase();
+    for (const art of ARTICLES) {
+      if (lower.startsWith(`${art} `) && trimmed.length > art.length + 1) return trimmed.slice(art.length + 1).trim();
+    }
+    return trimmed;
+  }
+  function referenceSections<T extends { id: string; name: string }>(rows: readonly T[]) {
+    const letterOf = (s: string) => { const c = s.normalize('NFD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase(); return c >= 'A' && c <= 'Z' ? c : '#'; };
+    const groups = new Map<string, { item: T; sortName: string }[]>();
+    for (const item of rows) {
+      const sortName = referenceSortName(item.name);
+      const letter = letterOf(sortName);
+      groups.set(letter, [...(groups.get(letter) ?? []), { item, sortName }]);
+    }
+    const order = [...groups.keys()].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
+    const items: unknown[] = [];
+    const letters: { letter: string; index: number }[] = [];
+    for (const letter of order) {
+      letters.push({ letter, index: items.length });
+      items.push({ type: 'section', key: `section:${letter}`, letter });
+      for (const { item } of groups.get(letter)!.sort((a, b) => compareText(a.sortName, b.sortName))) items.push({ type: 'item', key: item.id, item });
+    }
+    return { items, letters };
+  }
+  const EDGE_NAMES = ['The Weeknd', 'the weeknd', 'THE WEEKND', 'The', 'The ', ' The Band ', 'The  Band', 'The\tBand', 'The\u00a0Band',
+    'Theodore', 'A', 'A ', 'A B', 'a-ha', 'As I Lay Dying', 'As  Above', 'Os Mutantes', 'O Rappa', 'Los Lobos', 'Las Ketchup',
+    'La Roux', 'Le Tigre', 'Les Rita Mitsouko', 'El Guincho', 'Elbow', 'Lester', 'Oasis', 'The The', 'A A', 'The\nBand', 'The \n',
+    'İThe x', 'ſ band', 'Él Grupo', 'LOS ', 'los\u3000Lobos', '', '   ', 'the 2 bears', 'O\u0301 Band', 'Ella Fitzgerald'];
+  const fuzzNames = () => {
+    const words = ['the', 'The', 'THE', 'a', 'A', 'as', 'los', 'La', 'les', 'o', 'el', 'blue', 'night', 'é', 'Ø', 'über', 'ångström',
+      '2pac', '', ' ', '\t', 'İ', 'ſ', 'Ελλάδα', '東京', '\u00a0'];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    return Array.from({ length: 5000 }, () => {
+      const parts = Array.from({ length: 1 + Math.floor(next() * 4) }, () => words[Math.floor(next() * words.length)]);
+      return parts.join(next() < 0.85 ? ' ' : next() < 0.5 ? '  ' : '\t');
+    });
+  };
+
+  test('regex article stripping matches the previous implementation exactly', () => {
+    for (const name of [...EDGE_NAMES, ...fuzzNames()]) expect([name, artistSortName(name)]).toEqual([name, referenceSortName(name)]);
+    expect(artistSortName('The\tBand')).toBe('The\tBand');
+    expect(artistSortName('The  Band')).toBe('Band');
+    expect(artistSortName('As I Lay Dying')).toBe('I Lay Dying');
+    expect(artistSortName('Theodore')).toBe('Theodore');
+  });
+
+  test('buildAlphaSections output is identical to the previous implementation', () => {
+    const rows = [...EDGE_NAMES, ...fuzzNames()].map((name, i) => ({ id: `id${i}`, name }));
+    expect(buildAlphaSections(rows)).toEqual(referenceSections(rows) as ReturnType<typeof buildAlphaSections<typeof rows[number]>>);
+  });
+
   test('letterAtOffset clamps to the rail', () => {
     const letters = [
       { letter: 'A', index: 0 },

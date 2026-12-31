@@ -6,9 +6,9 @@ import {
   clamp,
   emptyListening,
   lang,
-  listening,
   meanAffinity,
   norm,
+  profiledCatalog,
   serverPlayEvents,
   sharedSignal,
   sharesArtist,
@@ -20,9 +20,10 @@ import {
   uniqueProfiles,
   type Listening,
   type Profile,
+  type ProfiledCatalog,
 } from './profile';
 import { defaultRng, seededRng, type Rng } from './rng';
-import { DiverseWeightedSampler } from './sampler';
+import { DiverseWeightedSampler, SubsetGroups, type LabelGroups } from './sampler';
 import { sampleUniform } from './shuffle';
 import { compareMixTracks } from './ordering';
 import {
@@ -132,19 +133,20 @@ export function mix(
       : cap <= 0 ? [] : sampleUniform(cands, cap, rng);
     return result(sel, cands.length, sel.map((t) => ({ trackId: t.id, reason: MIX_REASONS.random })));
   }
-  const profiles = uniqueProfiles(tracks);
-  const byId = new Map<string, Profile>();
-  for (const p of profiles) byId.set(p.track.id, p);
+  const catalog = profiledCatalog(tracks);
+  const { profiles, byId } = catalog;
   let seed: Profile | undefined;
   if (o.mode === 'similar') {
     // The seed resolves before source filtering, from the whole catalog.
     seed = o.seedTrackId ? byId.get(o.seedTrackId) : undefined;
     if (!seed) return emptyMixResult();
   }
-  const L = o.mode === 'random' && o.played === 'all' ? emptyListening() : listening(byId, history, now);
+  const L = o.mode === 'random' && o.played === 'all' ? emptyListening() : catalog.listening(history, now);
   const passes = hardFilter(o);
   const cands: Profile[] = [];
-  for (const p of profiles) {
+  const positions: number[] = [];
+  for (let position = 0; position < profiles.length; position++) {
+    const p = profiles[position];
     if (eligible && !eligible(p.track)) continue;
     const heardAt = L.heard.get(p.track.id);
     const heard = heardAt !== undefined;
@@ -156,13 +158,14 @@ export function mix(
     if (seed && (p.track.id === seed.track.id || !sharedSignal(p, seed))) continue;
     if (!passes(p)) continue;
     cands.push(p);
+    positions.push(position);
   }
   const limit = clamp(Math.floor(o.limit), 0, MAX_MIX_LENGTH);
   if (limit === 0 || cands.length === 0) return emptyMixResult(cands.length);
   const ordered = o.sort && o.sort !== 'mix' ? compareMixTracks(o.sort, o.order) : null;
   const sel = ordered
     ? cands.sort((a, b) => ordered(a.track, b.track)).slice(0, limit)
-    : o.mode === 'random' ? sampleUniform(cands, limit, rng) : weighted(cands, L, o, seed, now, limit, rng);
+    : o.mode === 'random' ? sampleUniform(cands, limit, rng) : weighted(cands, L, o, seed, now, limit, rng, subsetGroups(catalog, positions));
   return result(
     sel.map((p) => p.track),
     cands.length,
@@ -174,6 +177,14 @@ export function mix(
   );
 }
 
+/** Spacing groups for `catalog.profiles[positions[i]]` (candidate i), looked up lazily from the catalog's groups. */
+function subsetGroups(catalog: ProfiledCatalog, positions: readonly number[]): { artists: LabelGroups; albums: LabelGroups } {
+  const local = new Int32Array(catalog.profiles.length).fill(-1);
+  for (let i = 0; i < positions.length; i++) local[positions[i]] = i;
+  const all = catalog.groups();
+  return { artists: new SubsetGroups(all.artists, local), albums: new SubsetGroups(all.albums, local) };
+}
+
 /** b.6 weights, then b.7 diverse draw. Exported for radio fills. */
 export function weighted(
   items: readonly Profile[],
@@ -183,6 +194,8 @@ export function weighted(
   now: number,
   limit: number,
   rng: Rng,
+  /** Spacing groups matching `items` (see `DiverseWeightedSampler`); built from the items when omitted. */
+  groups?: { artists: LabelGroups; albums: LabelGroups },
 ): Profile[] {
   const v = clamp(o.variety, 0, 100) / 100;
   const n = items.length;
@@ -222,6 +235,8 @@ export function weighted(
     items.map((p) => p.artist),
     items.map((p) => p.album),
     focused,
+    undefined,
+    groups,
   );
   const count = Math.min(limit, n);
   const out = new Array<Profile>(count);
@@ -292,12 +307,41 @@ export function sanitizeOptions(options: Partial<MixOptions> & Pick<MixOptions, 
   return o;
 }
 
+/**
+ * Per-catalog derived inputs, memoized by array identity so repeated mixes pass the same evidence
+ * array (and so reuse the catalog's listening model). Inputs are treated as immutable.
+ */
+interface CatalogInputs {
+  length: number;
+  server: readonly ListenEvent[] | null;
+  merged: WeakMap<readonly ListenEvent[], readonly ListenEvent[]>;
+  daily: { ordered: readonly MixTrack[]; server: readonly ListenEvent[] } | null;
+  dailyEvidence: WeakMap<readonly ListenEvent[], { start: number; server: boolean; evidence: readonly ListenEvent[] }>;
+}
+const catalogInputs = new WeakMap<readonly MixTrack[], CatalogInputs>();
+
+function inputsFor(tracks: readonly MixTrack[]): CatalogInputs {
+  let c = catalogInputs.get(tracks);
+  if (!c || c.length !== tracks.length) {
+    c = { length: tracks.length, server: null, merged: new WeakMap(), daily: null, dailyEvidence: new WeakMap() };
+    catalogInputs.set(tracks, c);
+  }
+  return c;
+}
+
 /** Evidence passed to `mix`: local history plus (optionally) server last-played times. */
 export function historyFor(tracks: readonly MixTrack[], history: readonly ListenEvent[], ctx: MixContext): readonly ListenEvent[] {
   if (!ctx.learnFromHistory) return [];
   if (ctx.includeServerPlays === false) return history;
-  const server = serverPlayEvents(tracks);
-  return server.length === 0 ? history : [...server, ...history];
+  const c = inputsFor(tracks);
+  const server = (c.server ??= serverPlayEvents(tracks));
+  if (server.length === 0) return history;
+  let merged = c.merged.get(history);
+  if (!merged) {
+    merged = [...server, ...history];
+    c.merged.set(history, merged);
+  }
+  return merged;
 }
 
 export function emptyMessage(o: MixOptions): string {
@@ -400,13 +444,23 @@ export function dailyMixtape(
   opts: DailyMixtapeOptions,
 ): MixOutcome & { dayKey: string } {
   const { key, start } = localDay(opts.now ?? Date.now());
-  const ordered = uniqueById(tracks).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const before = history.filter((e) => e.playedAt < start);
-  const evidence = ctx.learnFromHistory
-    ? ctx.includeServerPlays === false
-      ? before
-      : [...serverPlayEvents(ordered).filter((e) => e.playedAt < start), ...before]
-    : [];
+  const c = inputsFor(tracks);
+  if (!c.daily) {
+    const ordered = uniqueById(tracks).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    c.daily = { ordered, server: serverPlayEvents(ordered) };
+  }
+  const { ordered } = c.daily;
+  let evidence: readonly ListenEvent[] = [];
+  if (ctx.learnFromHistory) {
+    const server = ctx.includeServerPlays !== false;
+    const hit = c.dailyEvidence.get(history);
+    if (hit && hit.start === start && hit.server === server) evidence = hit.evidence;
+    else {
+      const before = history.filter((e) => e.playedAt < start);
+      evidence = server ? [...c.daily.server.filter((e) => e.playedAt < start), ...before] : before;
+      c.dailyEvidence.set(history, { start, server, evidence });
+    }
+  }
   const outcome = runMix(
     ordered,
     evidence,

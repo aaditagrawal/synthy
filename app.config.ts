@@ -3,7 +3,7 @@ import type { ExpoConfig } from 'expo/config';
 const config: ExpoConfig = {
   name: 'Synthy',
   slug: 'synthy',
-  version: '1.2.0',
+  version: '1.2.2',
   orientation: 'portrait',
   icon: './assets/images/icon.png',
   scheme: ['synthy', 'rill', 'beatly'],
@@ -21,7 +21,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'com.aaditagrawal.beatly',
-    versionCode: 28,
+    versionCode: 30,
     adaptiveIcon: {
       backgroundColor: '#171717',
       foregroundImage: './assets/images/android-icon-foreground.png',
@@ -89,10 +89,9 @@ const config: ExpoConfig = {
           usesCleartextTraffic: true,
           enableMinifyInReleaseBuilds: true,
           enableShrinkResourcesInReleaseBuilds: true,
-          // Standalone APK distribution: compress native binaries and extract them at install.
-          // Keep Hermes bytecode uncompressed so startup can still memory-map it.
+          // Standalone APKs compress both native libraries and the embedded Hermes bundle.
           useLegacyPackaging: true,
-          enableBundleCompression: false,
+          enableBundleCompression: true,
         },
       },
     ],

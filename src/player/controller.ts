@@ -22,7 +22,7 @@ import { guardedFetch } from '../api/transport';
 import type { Account, Song } from '../api/types';
 import { currentAccountId, dbEpoch, hasDb, subscribe as subscribeTables, whenDbReady } from '../db/core';
 import { setStarredLocal } from '../db/repo/annotations';
-import { allSongsForMix, listSongIds } from '../db/repo/songs';
+import { listSongIds } from '../db/repo/songs';
 import type { SongRow } from '../db/types';
 import { downloads } from '../downloads/manager';
 import { isOfflineNow, useNetwork } from '../downloads/network';
@@ -34,6 +34,7 @@ import { useSettings } from '../state/settings';
 import { kv } from '../state/storage';
 import { showToast } from '../state/ui';
 import { loadListenEvents } from './history';
+import { MixCatalogCache } from './mixCatalog';
 import { similarArtistsFor } from './radioArtists';
 import { parsePlayback, parseServerTime, playbackStorageKey, remoteIsNewer, serializePlayback, type PersistedPlaySession, type RestoredPlayback } from './persist';
 import { qualityInfo, replayGainVolume } from './quality';
@@ -143,7 +144,7 @@ class PlaybackController {
   private readonly scrobbler = new Scrobbler();
   private readonly preloader = new PrefixPreloader(guardedFetch);
   private preparingNext = '';
-  private catalog: { promise: Promise<Map<string, MixTrack>>; stale: boolean } | null = null;
+  private readonly catalog = new MixCatalogCache();
 
   // playback state
   private intent = false;
@@ -401,6 +402,7 @@ class PlaybackController {
     useSession.subscribe((s, prev) => {
       if (s.account !== prev.account) {
         this.cancelPreloading();
+        this.cancelPrefetch();
         if (s.account?.id === prev.account?.id) this.refreshDevices();
       }
       if (s.account?.id !== prev.account?.id || s.account?.baseUrl !== prev.account?.baseUrl) void this.onAccountChanged(s.account);
@@ -664,7 +666,7 @@ class PlaybackController {
     this.autoplay = [];
     this.autoplayFor = null;
     this.rows.clear();
-    this.catalog = null;
+    this.catalog.clear();
     this.intent = false;
     this.ended = false;
     this.positionSec = 0;
@@ -862,6 +864,7 @@ class PlaybackController {
   private pauseHere(): void {
     this.pauseVersion++;
     this.cancelPreloading();
+    this.cancelPrefetch();
     this.gen++;
     if (this.live) {
       this.live.intent = false;
@@ -921,6 +924,7 @@ class PlaybackController {
     }
     if (ni === null) {
       // Next on the last item ends the queue: paused, shown as ended, Play restarts.
+      this.cancelPrefetch();
       void this.scrobbler.end('skip', this.positionSec);
       this.intent = false;
       this.ended = true;
@@ -1129,6 +1133,7 @@ class PlaybackController {
   clearUpcoming(): void {
     if (!canEditQueue()) return;
     this.cancelPreloading();
+    this.cancelPrefetch();
     this.gen++;
     this.invalidateAutoplay();
     this.syncNativeIndex();
@@ -1230,6 +1235,7 @@ class PlaybackController {
   setSleepTimer(minutes: number | 'endOfTrack' | null): void {
     if (minutes !== null && !this.live && !canEditQueue()) return;
     this.sleep = sleepTimerFor(minutes, Date.now());
+    if (this.sleep.endOfTrack) this.cancelPrefetch();
     this.applyLoop();
     if (this.sleepTimeout) clearTimeout(this.sleepTimeout);
     this.sleepTimeout = this.sleep.endsAt === null ? null : setTimeout(() => {
@@ -1657,6 +1663,7 @@ class PlaybackController {
   }
 
   private unloadNative(): void {
+    this.cancelPrefetch();
     this.cancelRebuild?.();
     this.cancelRebuild = null;
     cancelPendingMedia();
@@ -1696,6 +1703,7 @@ class PlaybackController {
 
   /** Reloads the window around the current item at `positionSec`; plays if the intent is set at that time. */
   private requestRebuild(): Promise<void> {
+    this.cancelPrefetch();
     this.cancelRebuild?.();
     if (this.rebuildPending) cancelPendingMedia();
     let cancel!: () => void;
@@ -1876,6 +1884,14 @@ class PlaybackController {
     this.setNativePreloading(false);
   }
 
+  // Full-track caching is separate from the next item's gapless preload.
+  // An empty list interrupts the native worker even if no more statuses arrive.
+  private cancelPrefetch(): void {
+    if (!this.prefetchKey) return;
+    this.prefetchKey = '';
+    prefetchPlayback([]);
+  }
+
   /** Clear disposable native stream bytes without touching downloaded songs. */
   async clearPlaybackCache(): Promise<void> {
     const pl = this.ensureNative();
@@ -1892,7 +1908,7 @@ class PlaybackController {
     const settings = useSettings.getState();
     const account = getAccount();
     const urls: string[] = [];
-    if (account && settings.preloadNext && this.intent && this.audible && !this.buffering && !this.live &&
+    if (account && settings.preloadNext && this.loaded && this.intent && this.audible && !this.buffering && !this.live &&
         !this.sleep.endOfTrack && !isOfflineNow()) {
       const slots = desiredWindow(this.model, this.autoplay, { behind: 0, ahead: PREFETCH_AHEAD })?.slots.slice(1) ?? [];
       const missing = slots.map(slot => slot.songId).filter(id => !this.rows.has(id));
@@ -2279,6 +2295,7 @@ class PlaybackController {
 
   /** End of queue: shown as ended (not playing); Play restarts (a.13.6). */
   private finishQueue(): void {
+    this.cancelPrefetch();
     void this.scrobbler.end('ended', Math.max(this.positionSec, this.durationSec()));
     this.ended = true;
     this.intent = false;
@@ -2291,6 +2308,7 @@ class PlaybackController {
   }
 
   private onNativeError(): void {
+    this.cancelPrefetch();
     const cur = Q.current(this.model);
     // ExoPlayer stays idle after an error and expo-audio cannot re-prepare it: recreate on the next load.
     this.nativeBroken = Platform.OS === 'android';
@@ -2342,6 +2360,7 @@ class PlaybackController {
   }
 
   private fireSleep(endOfTrack: boolean): void {
+    this.cancelPrefetch();
     if (this.sleepTimeout) clearTimeout(this.sleepTimeout);
     this.sleepTimeout = null;
     this.sleep = SLEEP_OFF;
@@ -2501,7 +2520,8 @@ class PlaybackController {
       this.updateLockScreen();
       this.applyVolume();
     }
-    this.rows.retain(this.model);
+    // Bounded prune: rows near the current index, the native window (wraps under repeat) and autoplay.
+    this.rows.retain(this.model, [...w.slots.map((s) => s.songId), ...this.autoplay.map((a) => a.songId)]);
   }
 
   // =========================================================================================
@@ -2550,24 +2570,9 @@ class PlaybackController {
     })();
   }
 
+  /** Survives play-count bumps (patched in place); reloads after real song changes (mixCatalog.ts). */
   private mixCatalog(): Promise<Map<string, MixTrack>> {
-    if (this.catalog && !this.catalog.stale) return this.catalog.promise;
-    const promise = (async () => {
-      if (!hasDb()) return new Map<string, MixTrack>();
-      try {
-        const rows = await allSongsForMix();
-        return new Map<string, MixTrack>(rows.map((r) => [r.id, r]));
-      } catch {
-        return new Map<string, MixTrack>();
-      }
-    })();
-    const entry = { promise, stale: false };
-    this.catalog = entry;
-    const unsub = subscribeTables(['songs'], () => {
-      entry.stale = true;
-      unsub();
-    });
-    return promise;
+    return this.catalog.get();
   }
 
   /**

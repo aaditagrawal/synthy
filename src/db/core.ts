@@ -22,7 +22,17 @@ export type TableName =
   | 'outbox'
   | 'lyrics_cache'
   | 'artwork_cache'
-  | 'meta';
+  | 'meta'
+  // Virtual keys (no table of their own). They narrow two very frequent writes so that only the
+  // subscribers that depend on them re-read:
+  //  - 'plays': a local play-count / played-at bump on songs and albums (annotations.bumpPlay).
+  //    It does NOT also emit 'songs'/'albums'. Subscribe to it in addition to 'songs'/'albums' when a
+  //    query sorts, filters or shows play counts or played-at (most played, recently played, …).
+  //  - 'downloaded': the set of READY downloads changed (a song became playable offline or stopped
+  //    being so). Status-only moves (queued → downloading) do not emit it. Subscribe to it from
+  //    downloaded-only queries and anything that reads READY membership from SQL.
+  | 'plays'
+  | 'downloaded';
 
 /** Every table, for callers that need "anything changed" semantics. */
 export const ALL_TABLES: readonly TableName[] = [
@@ -42,6 +52,8 @@ export const ALL_TABLES: readonly TableName[] = [
   'lyrics_cache',
   'artwork_cache',
   'meta',
+  'plays',
+  'downloaded',
 ];
 
 /** Library tables rewritten by a sync. */
@@ -56,6 +68,9 @@ export const LIBRARY_TABLES: readonly TableName[] = [
   'artist_info',
   'album_info',
   'meta',
+  // A full sync rewrites play counts and can cascade-delete the download rows of pruned songs.
+  'plays',
+  'downloaded',
 ];
 
 /** Serializes async critical sections (FIFO). */

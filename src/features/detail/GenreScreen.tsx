@@ -54,16 +54,17 @@ export default function GenreScreen() {
   const folderName = useMusicFolderName(musicFolderId);
 
   const genre = useLive(`genre:${name}`, ['genres'], () => getGenre(name), !!name);
-  const cover = useLive(`genreCover:${name}`, ['albums'], () => listAlbums({ genre: name, sort: 'playCount', limit: 1 }), !!name);
+  // Everything here is ordered by play count, so local play bumps ('plays') re-read it.
+  const cover = useLive(`genreCover:${name}`, ['albums', 'plays'], () => listAlbums({ genre: name, sort: 'playCount', limit: 1 }), !!name);
   const songs = usePagedRows<SongRow>(
     `genreSongs:${name}`,
-    ['songs', 'starred'],
+    ['songs', 'starred', 'plays'],
     (offset, limit) => listSongs({ genre: name, sort: 'playCount', offset, limit }),
     { pageSize: SONG_PAGE, enabled: !!name && tab === 'songs' },
   );
   const albums = usePagedRows<AlbumRow>(
     `genreAlbums:${name}`,
-    ['albums', 'starred'],
+    ['albums', 'starred', 'plays'],
     (offset, limit) => listAlbums({ genre: name, sort: 'playCount', offset, limit }),
     { pageSize: ALBUM_PAGE, enabled: !!name && tab === 'albums' },
   );

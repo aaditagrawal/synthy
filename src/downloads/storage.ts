@@ -142,23 +142,27 @@ export function totalDiskBytes(): number | null {
   }
 }
 
-/** Deletes leftover `.part` files (no partial resume across restarts). */
-export function removePartFiles(accountId: string): void {
-  for (const dir of [musicDir(accountId), artDir(accountId)]) {
-    if (!dir.exists) continue;
-    for (const entry of dir.list()) {
-      if (entry instanceof File && isPartName(entry.name)) deleteQuietly(entry);
-    }
+/** Deletes leftover artwork `.part` files (no partial resume across restarts). */
+export function removeArtPartFiles(accountId: string): void {
+  const dir = artDir(accountId);
+  if (!dir.exists) return;
+  for (const entry of dir.list()) {
+    if (entry instanceof File && isPartName(entry.name)) deleteQuietly(entry);
   }
 }
 
-/** Finished music files (no `.part`) by file name. */
-export function listMusicFiles(accountId: string): Map<string, File> {
+/**
+ * Finished music files (no `.part`) by file name, from one directory listing. Leftover `.part` files
+ * met in the same listing are deleted (no partial resume across restarts).
+ */
+export function scanMusicFiles(accountId: string): Map<string, File> {
   const out = new Map<string, File>();
   const dir = musicDir(accountId);
   if (!dir.exists) return out;
   for (const entry of dir.list()) {
-    if (entry instanceof File && !isPartName(entry.name)) out.set(entry.name || baseName(entry.uri), entry);
+    if (!(entry instanceof File)) continue;
+    if (isPartName(entry.name)) deleteQuietly(entry);
+    else out.set(entry.name || baseName(entry.uri), entry);
   }
   return out;
 }
@@ -193,10 +197,13 @@ export interface StorageUsage {
   totalBytes: number | null;
 }
 
-/** On-disk usage breakdown for the Storage settings section. */
-export function storageUsage(accountId: string | null): StorageUsage {
+/**
+ * On-disk usage breakdown for the Storage settings section. Pass `musicBytes` (e.g. the engine's
+ * tracked READY bytes) to skip walking the music folder, which holds one file per saved song.
+ */
+export function storageUsage(accountId: string | null, opts?: { musicBytes?: number }): StorageUsage {
   return {
-    musicBytes: accountId ? dirSize(musicDir(accountId)) : 0,
+    musicBytes: opts?.musicBytes ?? (accountId ? dirSize(musicDir(accountId)) : 0),
     artBytes: accountId ? dirSize(artDir(accountId)) : 0,
     imageCacheBytes: imageCacheBytes(),
     freeBytes: availableBytes(),

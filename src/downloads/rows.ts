@@ -155,7 +155,7 @@ export async function saveRows(accountId: string, rows: readonly DownloadRow[]):
     });
   }
   invalidate('downloads');
-  if (readyChanged) invalidate('songs');
+  if (readyChanged) invalidate('downloaded');
 }
 
 const CHUNK = 400;
@@ -179,7 +179,7 @@ export async function deleteRows(accountId: string, songIds: readonly string[]):
       await conn.runAsync(`DELETE FROM downloads WHERE song_id IN (${placeholders(part.length)})`, part);
     }
   });
-  invalidate('downloads', 'songs');
+  invalidate('downloads', 'downloaded');
 }
 
 export async function deleteAllRowsAndPins(accountId: string): Promise<void> {
@@ -189,7 +189,7 @@ export async function deleteAllRowsAndPins(accountId: string): Promise<void> {
     await conn.runAsync('DELETE FROM downloads');
     await conn.runAsync('DELETE FROM download_pins');
   });
-  invalidate('downloads', 'download_pins', 'songs');
+  invalidate('downloads', 'download_pins', 'downloaded');
 }
 
 // ---------------------------------------------------------------------------------------------

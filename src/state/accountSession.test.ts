@@ -10,8 +10,20 @@ const b: Account = { ...a, id: 'bbbbbbbbbbbbbbbb', baseUrl: 'https://b.test', us
 function setup() {
   const values = new Map<string, string>();
   let fail: 'get' | 'set' | 'remove' | null = null;
+  // Read log and the read "rounds": a read issued while another is pending joins its round.
+  const reads: string[] = [];
+  let pending = 0;
+  let rounds = 0;
   const secure = {
-    async get(k: string) { if (fail === 'get') throw new Error('PRIVATE PLATFORM DATA'); return values.get(k) ?? null; },
+    async get(k: string) {
+      reads.push(k);
+      if (pending++ === 0) rounds++;
+      try {
+        await Bun.sleep(1);
+        if (fail === 'get') throw new Error('PRIVATE PLATFORM DATA');
+        return values.get(k) ?? null;
+      } finally { pending--; }
+    },
     async set(k: string, v: string) { if (fail === 'set') throw new Error('PRIVATE PLATFORM DATA'); values.set(k, v); },
     async remove(k: string) { if (fail === 'remove') throw new Error('PRIVATE PLATFORM DATA'); values.delete(k); },
   };
@@ -25,7 +37,8 @@ function setup() {
     async openDb(id: string) { expect(database).toBeNull(); events.push(`open:${id}`); database = id; },
   };
   const session = createSessionStore(deps);
-  return { ...session, values, publicValues, settings, events, deps, fail: (op: typeof fail) => { fail = op; }, database: () => database };
+  return { ...session, values, publicValues, settings, events, deps, fail: (op: typeof fail) => { fail = op; }, database: () => database,
+    reads, rounds: () => rounds, resetReads: () => { reads.length = 0; rounds = 0; } };
 }
 
 describe('W22 retained accounts and W03 settings isolation', () => {
@@ -131,5 +144,86 @@ describe('W22 retained accounts and W03 settings isolation', () => {
     s.fail(null); await s.hydrate();
     expect(s.values.has(LEGACY_ACCOUNT_KEY)).toBe(false);
     expect(s.settings.store.getState().musicFolderId).toBe(9);
+  });
+
+  test('migration deletion failure leaves the legacy key to be read again; success records the marker', async () => {
+    const s = setup();
+    s.values.set(LEGACY_ACCOUNT_KEY, JSON.stringify(a));
+    s.fail('remove');
+    await expect(s.hydrate()).rejects.toMatchObject({ operation: 'remove' });
+    expect(JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!).legacyMigrated).toBeUndefined();
+    s.fail(null);
+    await s.hydrate();
+    expect(s.values.has(LEGACY_ACCOUNT_KEY)).toBe(false);
+    expect(JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!).legacyMigrated).toBe(true);
+  });
+});
+
+describe('launch secure-storage reads', () => {
+  const reboot = async (s: ReturnType<typeof setup>) => {
+    s.resetReads();
+    const next = createSessionStore(s.deps);
+    await next.hydrate();
+    return next;
+  };
+
+  test('a manifest without the marker (upgrade) reads the legacy key once, then records the marker', async () => {
+    const s = setup();
+    await s.store.getState().signIn(a);
+    // A manifest written by the previous release has no marker.
+    const { legacyMigrated: _, ...previous } = JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!);
+    s.values.set(ACCOUNT_MANIFEST_KEY, JSON.stringify(previous));
+    const first = await reboot(s);
+    expect(first.store.getState().account?.id).toBe(a.id);
+    expect(s.reads).toContain(LEGACY_ACCOUNT_KEY);
+    expect(JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!)).toMatchObject({ legacyMigrated: true, activeAccountId: a.id });
+    const second = await reboot(s);
+    expect(second.store.getState().account?.id).toBe(a.id);
+    expect(s.reads).not.toContain(LEGACY_ACCOUNT_KEY);
+    expect(s.reads.sort()).toEqual([ACCOUNT_MANIFEST_KEY, accountCredentialKey(a.id), 'beatly.savedServers'].sort());
+    // Manifest and saved servers together, then the active credential: two rounds instead of four.
+    expect(s.rounds()).toBe(2);
+  });
+
+  test('a legacy-only install still migrates, and the marker survives later manifest writes', async () => {
+    const s = setup();
+    s.values.set(LEGACY_ACCOUNT_KEY, JSON.stringify(a));
+    await s.hydrate();
+    expect(s.store.getState().account?.id).toBe(a.id);
+    expect(s.values.has(LEGACY_ACCOUNT_KEY)).toBe(false);
+    // The marker is written only after deletion, by the next launch that finds the key gone.
+    const next = await reboot(s);
+    expect(s.reads).toContain(LEGACY_ACCOUNT_KEY);
+    expect(JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!).legacyMigrated).toBe(true);
+    await next.store.getState().signIn(b);
+    await next.store.getState().switchAccount(a.id);
+    await next.store.getState().removeAccount(b.id);
+    expect(JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!).legacyMigrated).toBe(true);
+    const later = await reboot(s);
+    expect(later.store.getState().account?.id).toBe(a.id);
+    expect(s.reads).not.toContain(LEGACY_ACCOUNT_KEY);
+  });
+
+  test('with the marker set, a stray legacy key is ignored and an unreadable credential still fails the launch', async () => {
+    const s = setup();
+    await s.store.getState().signIn(a);
+    await reboot(s); // records the marker
+    s.values.set(LEGACY_ACCOUNT_KEY, JSON.stringify(b));
+    s.values.delete(accountCredentialKey(a.id));
+    const next = createSessionStore(s.deps);
+    await expect(next.hydrate()).rejects.toMatchObject({ operation: 'read' });
+    expect(s.values.has(LEGACY_ACCOUNT_KEY)).toBe(true);
+  });
+
+  test('a failing marker write does not fail the launch', async () => {
+    const s = setup();
+    await s.store.getState().signIn(a);
+    const { legacyMigrated: _, ...previous } = JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!);
+    s.values.set(ACCOUNT_MANIFEST_KEY, JSON.stringify(previous));
+    s.fail('set');
+    const next = createSessionStore(s.deps);
+    await next.hydrate();
+    expect(next.store.getState().account?.id).toBe(a.id);
+    expect(JSON.parse(s.values.get(ACCOUNT_MANIFEST_KEY)!).legacyMigrated).toBeUndefined();
   });
 });

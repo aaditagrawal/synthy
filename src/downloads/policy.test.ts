@@ -25,6 +25,7 @@ import {
   parsePinnedBy,
   parseQualityKey,
   pickNext,
+  pinIndex,
   pinKey,
   ProgressBatcher,
   progressFraction,
@@ -40,10 +41,21 @@ import {
   validateImageBody,
   type GateInput,
   type PinRowView,
+  type DownloadStatus,
   type QueueCandidate,
 } from './policy';
 
 const bytes = (...xs: number[]) => new Uint8Array(xs);
+/** Deterministic PRNG (mulberry32) for the randomized equivalence checks. */
+function rng(seed: number): () => number {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const STATUSES: DownloadStatus[] = ['queued', 'downloading', 'paused', 'ready', 'failed', 'cancelled'];
 const text = (s: string) => new Uint8Array([...s].map((c) => c.charCodeAt(0)));
 
 describe('network', () => {
@@ -284,6 +296,28 @@ describe('queue picking', () => {
     expect(pickNext(rows, new Set(), 1_000, 0)).toEqual([]);
   });
 
+  test('single-pass pick matches a full stable sort, ties included', () => {
+    const reference = (list: QueueCandidate[], active: Set<string>, now: number, slots: number) =>
+      slots <= 0 ? [] : list
+        .filter((r) => r.status === 'queued' && !active.has(r.songId) && (r.retryAt === null || r.retryAt <= now))
+        .sort((a, b) => a.order - b.order)
+        .slice(0, slots)
+        .map((r) => r.songId);
+    const rand = rng(7);
+    for (let round = 0; round < 300; round++) {
+      const n = Math.floor(rand() * 60);
+      const list: QueueCandidate[] = Array.from({ length: n }, (_, i) => ({
+        songId: `s${i}`,
+        status: rand() < 0.7 ? 'queued' : STATUSES[Math.floor(rand() * STATUSES.length)],
+        retryAt: rand() < 0.2 ? Math.floor(rand() * 2_000) : null,
+        order: Math.floor(rand() * 40) - 10, // duplicates and negative (retried) orders
+      }));
+      const active = new Set(list.filter(() => rand() < 0.1).map((r) => r.songId));
+      const slots = Math.floor(rand() * 5);
+      expect(pickNext(list, active, 1_000, slots)).toEqual(reference(list, active, 1_000, slots));
+    }
+  });
+
   test('wake time is the earliest future deadline or hold', () => {
     expect(nextWakeAt(rows, 1_000, null)).toBe(5_000);
     expect(nextWakeAt(rows, 1_000, 3_000)).toBe(3_000);
@@ -438,6 +472,46 @@ describe('pins', () => {
     expect(plan.requeue).toEqual([]);
     expect(plan.untag.sort()).toEqual(['s3', 's4']);
     expect(plan.remove).toEqual(['s4']);
+  });
+
+  test('pin index lists tagged rows once each, in row order', () => {
+    const idx = pinIndex(new Map<string, PinRowView>([...rows, ['s7', { status: 'ready', pinnedBy: ['album:a', 'album:a'] }]]));
+    expect(idx.get('album:a')).toEqual(['s1', 's2', 's3', 's4', 's7']);
+    expect(idx.get('manual')).toEqual(['s3', 's5']);
+    expect(idx.get('album:zzz')).toBeUndefined();
+  });
+
+  test('indexed reconcile gives the same plan as scanning every row', () => {
+    const rand = rng(42);
+    const keys = ['album:a', 'album:b', 'playlist:p', 'liked:all', 'manual'];
+    for (let round = 0; round < 200; round++) {
+      const view = new Map<string, PinRowView>();
+      const n = Math.floor(rand() * 80);
+      for (let i = 0; i < n; i++) {
+        const tags = keys.filter(() => rand() < 0.3);
+        view.set(`s${Math.floor(rand() * 100)}`, { status: STATUSES[Math.floor(rand() * STATUSES.length)], pinnedBy: tags });
+      }
+      const idx = pinIndex(view);
+      for (const key of keys) {
+        const memberList = Array.from({ length: Math.floor(rand() * 30) }, () => `s${Math.floor(rand() * 120)}`);
+        for (const removeStale of [true, false]) {
+          for (const requeueInactive of [true, false]) {
+            const opts = { removeStale, requeueInactive };
+            expect(reconcilePin(key, memberList, view, opts, idx.get(key) ?? [])).toEqual(reconcilePin(key, memberList, view, opts));
+          }
+        }
+      }
+    }
+  });
+
+  test('indexed reconcile skips index entries that went stale', () => {
+    const view = new Map<string, PinRowView>([
+      ['s1', { status: 'ready', pinnedBy: ['album:a'] }],
+      ['s2', { status: 'ready', pinnedBy: [] }],
+    ]);
+    const plan = reconcilePin('album:a', [], view, { removeStale: true, requeueInactive: false }, ['gone', 's2', 's1']);
+    expect(plan.untag).toEqual(['s1']);
+    expect(plan.remove).toEqual(['s1']);
   });
 
   test('unpin with and without removing files', () => {

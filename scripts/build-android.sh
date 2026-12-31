@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build a signed standalone APK without replacing the QA debug APK.
-# Usage: scripts/build-android.sh [--abis arm64-v8a,x86_64] [--packaging compressed|mapped] [--skip-prebuild|--prebuild]
+# Build and verify a signed Android APK in a separate output directory.
+# Usage: scripts/build-android.sh [--abis arm64-v8a,x86_64] [--packaging compressed|mapped] [--skip-prebuild|--prebuild] [--zopfli]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ABIS="armeabi-v7a,arm64-v8a,x86,x86_64"
 PREBUILD=0
 PACKAGING=compressed
+OPTIMIZE_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --abis)
@@ -17,6 +18,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && ( "$2" == compressed || "$2" == mapped ) ]] || { echo '--packaging needs compressed or mapped.' >&2; exit 2; }
       PACKAGING="$2"; shift 2 ;;
     --prebuild) PREBUILD=1; shift ;;
+    --zopfli) OPTIMIZE_ARGS+=(--zopfli); shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -25,8 +27,9 @@ for abi in "${ABI_LIST[@]}"; do
   case "$abi" in armeabi-v7a|arm64-v8a|x86|x86_64) ;; *) echo "Unsupported ABI: $abi" >&2; exit 2 ;; esac
 done
 
-export JAVA_HOME="${JAVA_HOME_21:-/home/linuxbrew/.linuxbrew/opt/openjdk@21}"
-export PATH="$JAVA_HOME/bin:$HOME/.local/bin:$HOME/.bun/bin:$PATH"
+export JAVA_HOME="${JAVA_HOME_21:-${JAVA_HOME:-}}"
+: "${JAVA_HOME:?Set JAVA_HOME_21 or JAVA_HOME to a JDK 21 installation}"
+export PATH="$JAVA_HOME/bin:$PATH"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export NODE_ENV=production
 
@@ -41,7 +44,7 @@ BUILD_TOOLS="$ANDROID_HOME/build-tools/37.0.0"
 [[ -x "$BUILD_TOOLS/apksigner" ]] || { echo "Missing apksigner in $BUILD_TOOLS" >&2; exit 1; }
 
 mkdir -p "$ROOT/artifacts" "$BEATLY_RELEASE_BUILD_DIR"
-# Serialize native compilation and shared codegen with QA. Metro stays available.
+# Serialize native compilation and shared code generation.
 exec 8>/tmp/beatly-qa-build.lock
 flock -w 1800 8 || { echo 'Another Synthy native build is still running.' >&2; exit 1; }
 
@@ -69,6 +72,14 @@ LOG="$OUT.build.log"
 APK="$BEATLY_RELEASE_BUILD_DIR/app/outputs/apk/release/app-release.apk"
 [[ -f "$APK" ]] || { echo "Expected APK missing: $APK" >&2; exit 1; }
 bun "$ROOT/scripts/check-audio-listeners.cjs" | tee "$OUT.audio-listeners.txt"
+EXPECTED_CERT='3b7a5b55763a77c73ece9b9c23545c020566bbf705492c755db08687ed02447a'
+if [[ "$PACKAGING" == compressed ]]; then
+  # Keep Gradle's signed output intact. Only the smaller, independently checked APK is exported.
+  OPTIMIZED="$BEATLY_RELEASE_BUILD_DIR/optimized-release.apk"
+  uv run --no-project "$ROOT/scripts/optimize-apk.py" "$APK" "$OPTIMIZED" \
+    --certificate "$EXPECTED_CERT" "${OPTIMIZE_ARGS[@]}" | tee -a "$LOG"
+  APK="$OPTIMIZED"
+fi
 "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" > "$OUT.signature.txt"
 grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$OUT.signature.txt" || {
   echo 'APK is missing its required v2 signature.' >&2; exit 1;
@@ -76,7 +87,6 @@ grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$OUT.signat
 grep -Fq 'Verified using v3 scheme (APK Signature Scheme v3): true' "$OUT.signature.txt" || {
   echo 'APK is missing its required v3 signature.' >&2; exit 1;
 }
-EXPECTED_CERT='3b7a5b55763a77c73ece9b9c23545c020566bbf705492c755db08687ed02447a'
 grep -Fqi "certificate SHA-256 digest: $EXPECTED_CERT" "$OUT.signature.txt" || {
   echo 'APK certificate does not match the published Synthy key.' >&2; exit 1;
 }

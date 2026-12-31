@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { boundedDistance, clearFuzzyQueryCache, FuzzyIndex, type SearchDoc } from './fuzzy';
+import { boundedDistance, clearFuzzyQueryCache, FuzzyIndex, FuzzyQueryMemo, SEARCH_KINDS, subsequenceScore, type SearchDoc, type SearchHit, type SearchKind } from './fuzzy';
 import { buildCatalogIndex, searchCatalog } from './index';
 import { codePoints, normalize, terms } from './normalize';
 
@@ -346,4 +346,151 @@ describe('W11 kind filtering before top-K', () => {
     expect(index.find('rdhd', { kinds: [] })).toEqual([]);
     expect(index.find('rdhd', { kinds: ['artist'], limit: 1 })).toEqual(['artist']);
   });
+});
+
+describe('fuzzy scoring matches a brute-force reference', () => {
+  // Reference: every field gets the substring test, the subsequence DP and the typo test against
+  // every word, with no character mask, typo postings or shared memo. The index must return exactly
+  // the same hits (ids, tiers, scores and order).
+  const EXACT = 10_000, TYPO = 5_000, NONE = -1_000_000;
+  function fieldScore(term: string, text: string): number {
+    const points = codePoints(term);
+    const allowed = points.length >= 8 ? 2 : points.length >= 4 ? 1 : 0;
+    const at = text.indexOf(term);
+    let score = at >= 0 ? EXACT + (text === term ? 900 : at === 0 ? 700 : text.charCodeAt(at - 1) === 32 ? 500 : 200) : NONE;
+    const fp = codePoints(text);
+    if (score === NONE && points.length >= 2 && fp.length <= 2048) {
+      const boundaries = Uint8Array.from(fp, (_, i) => (i === 0 || fp[i - 1] === 32 ? 1 : 0));
+      score = subsequenceScore(points, fp, boundaries);
+    }
+    if (allowed > 0 && score < TYPO) {
+      for (const word of text === '' ? [] : text.split(' ')) {
+        const d = boundedDistance(points, codePoints(word), allowed);
+        if (d <= allowed) score = Math.max(score, TYPO + (3 - d) * 100);
+      }
+    }
+    return score;
+  }
+  const normalized = new Map<SearchDoc, string[]>();
+  const normalizedFields = (doc: SearchDoc) => {
+    let texts = normalized.get(doc);
+    if (!texts) normalized.set(doc, (texts = doc.fields.map(normalize)));
+    return texts;
+  };
+  function reference(docs: readonly SearchDoc[], query: string, kinds: readonly SearchKind[], limit: number): [string, number, number][] {
+    const T = terms(query);
+    if (T.length === 0) return [];
+    const ranked: { id: string; kind: SearchKind; position: number; tier: number; score: number }[] = [];
+    const known = new Map<string, number>();
+    const scoreOf = (term: string, text: string) => {
+      const key = `${term}\u0000${text}`;
+      let v = known.get(key);
+      if (v === undefined) known.set(key, (v = fieldScore(term, text)));
+      return v;
+    };
+    docs.forEach((doc, position) => {
+      if (!kinds.includes(doc.kind ?? 'song')) return;
+      const texts = normalizedFields(doc);
+      let total = 0;
+      let tier = 0;
+      for (const term of T) {
+        let best = NONE;
+        texts.forEach((text, k) => {
+          const v = scoreOf(term, text);
+          if (v !== NONE) best = Math.max(best, v + (k === 0 ? 30 : 0));
+        });
+        if (best === NONE) return;
+        tier = Math.max(tier, best >= EXACT ? 0 : best >= TYPO ? 1 : 2);
+        total += best;
+      }
+      ranked.push({ id: doc.id, kind: doc.kind ?? 'song', position, tier, score: total });
+    });
+    const order = (a: (typeof ranked)[number], b: (typeof ranked)[number]) => a.tier - b.tier || b.score - a.score || a.position - b.position;
+    const out = SEARCH_KINDS.flatMap((k) => ranked.filter((r) => r.kind === k).sort(order).slice(0, limit)).sort(order);
+    return out.map((r) => [r.id, r.tier, r.score]);
+  }
+
+  // Seeded catalog mixing ASCII, accented Latin, Greek, Japanese, Chinese and Korean words.
+  let state = 7;
+  const rand = (n: number) => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return (state >>> 8) % n;
+  };
+  const WORDS = ['radiohead', 'paranoid', 'android', 'karma', 'police', 'pink', 'floyd', 'money', 'déjà', 'vu', 'beyoncé', 'café', 'señorita',
+    'straße', 'sigur', 'rós', 'ελλάδα', '夜に駆ける', 'さくらんぼ', 'ロビンソン', '紅蓮華', '月亮代表我的心', '晴天', '봄날', '사랑했나봐', '밤편지', 'live', 'remix', '2024', 'ab'];
+  const phrase = (n: number) => Array.from({ length: 1 + rand(n) }, () => WORDS[rand(WORDS.length)]).join(rand(4) === 0 ? ' - ' : ' ');
+  const kindsOf: SearchKind[] = ['song', 'song', 'song', 'album', 'artist', 'playlist'];
+  const docs: SearchDoc[] = Array.from({ length: 1200 }, (_, i) => {
+    const kind = kindsOf[rand(kindsOf.length)];
+    const fields = kind === 'artist' ? [phrase(2)] : kind === 'song' ? [phrase(4), phrase(2), phrase(3)] : [phrase(3), phrase(2)];
+    return { id: `d${i}`, kind, fields };
+  });
+  const mutate = (w: string) => {
+    const cs = [...w];
+    const i = rand(cs.length);
+    const op = rand(4);
+    if (op === 0) cs[i] = 'xyzé봄夜'[rand(6)];
+    else if (op === 1 && cs.length > 1) cs.splice(i, 1);
+    else if (op === 2) cs.splice(i, 0, 'qa사'[rand(3)]);
+    else if (i + 1 < cs.length) [cs[i], cs[i + 1]] = [cs[i + 1], cs[i]];
+    return cs.join('');
+  };
+  const queries = ['radoihed', 'flyod pinkk', 'paranod andriod', 'zzzzqx', '夜に駆けル', 'さくらんぼう', '사랑했나', 'cafe del', 'senorita', 'strasse', 'ελλαδα',
+    'pf', 'rdhd', 'ab', 'ra', 'tic', 'beyonce deja', '봄낡', '晴夭', 'remxi 2024'];
+  for (let i = 0; i < 40; i++) {
+    const w = WORDS[rand(WORDS.length)];
+    queries.push(rand(3) === 0 ? `${mutate(w)} ${WORDS[rand(WORDS.length)]}` : rand(2) ? mutate(mutate(w)) : mutate(w));
+  }
+  const ALL_KINDS: SearchKind[] = ['song', 'album', 'artist', 'playlist'];
+  const index = new FuzzyIndex(docs);
+  const packed = index.pack();
+  const restored = FuzzyIndex.unpack(packed.metadata, packed.vectors)!;
+  const shards = [0, 400, 800].map((offset) => ({ offset, idx: new FuzzyIndex(docs.slice(offset, offset + 400)) }));
+  const view = (hits: SearchHit[]) => hits.map((h): [string, number, number] => [h.id, h.tier, h.score]);
+
+  test('single, restored and memo-sharing sharded indexes all equal the reference', () => {
+    let nonEmpty = 0;
+    for (const query of queries) {
+      for (const kinds of [ALL_KINDS, ['album', 'artist'] as SearchKind[]]) {
+        clearFuzzyQueryCache();
+        const expected = reference(docs, query, kinds, 40);
+        if (expected.length > 0) nonEmpty++;
+        expect(view(index.findHits(query, { kinds, perKind: true, limit: 40 }))).toEqual(expected);
+        expect(view(restored.findHits(query, { kinds, perKind: true, limit: 40 }))).toEqual(expected);
+        const memo = new FuzzyQueryMemo();
+        const merged = shards
+          .flatMap(({ offset, idx }) => idx.findHits(query, { kinds, perKind: true, limit: 40, memo }).map((h) => ({ ...h, position: h.position + offset })))
+          .sort((a, b) => a.tier - b.tier || b.score - a.score || a.position - b.position);
+        const perKind = new Map<string, number>();
+        const kept = merged.filter((h) => (perKind.set(h.kind, (perKind.get(h.kind) ?? 0) + 1).get(h.kind)! <= 40));
+        expect(view(kept)).toEqual(expected);
+      }
+    }
+    expect(nonEmpty).toBeGreaterThan(50);
+  }, 60_000);
+
+  test('a memo from an older intern generation is ignored, never misread', () => {
+    for (const query of queries.slice(0, 30)) {
+      const expected = reference(docs, query, ALL_KINDS, 40);
+      const memo = new FuzzyQueryMemo();
+      const lists = shards.map(({ offset, idx }, i) => {
+        // Reset the process-wide intern tables between shards of one query.
+        if (i === 1) clearFuzzyQueryCache();
+        return idx.findHits(query, { kinds: ALL_KINDS, perKind: true, limit: 60 + i, memo }).map((h) => ({ ...h, position: h.position + offset }));
+      });
+      const merged = lists.flat().sort((a, b) => a.tier - b.tier || b.score - a.score || a.position - b.position);
+      const perKind = new Map<string, number>();
+      const kept = merged.filter((h) => (perKind.set(h.kind, (perKind.get(h.kind) ?? 0) + 1).get(h.kind)! <= 40));
+      expect(view(kept)).toEqual(expected);
+    }
+  }, 60_000);
+
+  test('id facets equal the reference over the same documents', () => {
+    const ids = new Set(docs.filter((_, i) => i % 3 === 0).map((d) => d.id));
+    const subset = docs.filter((d) => ids.has(d.id));
+    for (const query of queries.slice(0, 40)) {
+      const expected = reference(subset, query, ALL_KINDS, 25).map(([id, tier, score]) => [id, tier, score]);
+      expect(view(index.findHits(query, { perKind: true, limit: 25, ids }))).toEqual(expected as [string, number, number][]);
+    }
+  }, 60_000);
 });

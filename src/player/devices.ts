@@ -306,7 +306,7 @@ export class Devices {
     else if(s.owner===s.me&&(!this.failedOutput||s.outputs.length===1))void this.command('pause');
     else void this.post('leave',{target:s.me},s);
   }
-  command(op:string,extra:Fields={}):Promise<boolean>{
+  command(op:string,extra:Fields={},current?:()=>boolean):Promise<boolean>{
     const selected=this.state;
     if(!selected)return Promise.resolve(false);
     const pause=op==='pause';
@@ -316,6 +316,7 @@ export class Devices {
       this.stopHere();
     }
     const run=async()=>{
+      if(current&&!current())return false;
       const s=this.state;
       if(!s||s.me!==selected.me)return false;
       if(pause ? !s.owner||s.playId!==selected.playId : s.epoch!==selected.epoch)return false;

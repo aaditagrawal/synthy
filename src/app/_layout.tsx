@@ -11,6 +11,7 @@ import { bootApp, useBoot } from '@/features/boot/boot';
 import { useAppFonts } from '@/features/boot/useAppFonts';
 import { useAuthGate } from '@/features/boot/useSignedOutRedirect';
 import { BottomChrome } from '@/features/chrome/BottomChrome';
+import { VolumeHint } from '@/features/player/VolumeHint';
 import { ToastHost } from '@/ui/components/Toast';
 import { BlurScene } from '@/ui/components/BlurScene';
 import { colors } from '@/ui/tokens';
@@ -61,7 +62,7 @@ export default function RootLayout() {
         {!ready ? null : phase === 'error' ? (
           <BootErrorView />
         ) : (
-          <BlurScene overlay={<><BottomChrome /><ActionSheetHost /><ToastHost /></>}>
+          <BlurScene overlay={<><BottomChrome /><ActionSheetHost /><ToastHost /><VolumeHint /></>}>
             <Stack unstable_screenErrorBoundary={ScreenErrorView} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
               <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
               <Stack.Screen name="(auth)" options={{ animation: 'fade' }} />

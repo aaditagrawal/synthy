@@ -1,6 +1,7 @@
 // Fresh processes prevent the module cache from making the second import look faster.
 import { resolve } from 'node:path';
-const baseline = resolve(process.argv[2] ?? '/tmp/rill-loading-baseline', 'src/player/lyricsReadings.ts');
+if (!process.argv[2]) throw new Error('Pass a baseline checkout directory');
+const baseline = resolve(process.argv[2], 'src/player/lyricsReadings.ts');
 const candidate = resolve(import.meta.dir, '../src/player/lyricsReadings.ts');
 const timings = { before: [] as number[], after: [] as number[] };
 for (let i=-3;i<21;i++) {
